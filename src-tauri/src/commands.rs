@@ -251,7 +251,9 @@ pub async fn get_engine_stats(state: State<'_, AppState>) -> Result<EngineStats,
 
 #[tauri::command]
 pub async fn get_settings(state: State<'_, AppState>) -> Result<AppSettings, String> {
-    Ok(get_settings_internal(&state.db))
+    let mut settings = get_settings_internal(&state.db);
+    settings.launch_on_startup = crate::native_messaging::registry::is_autostart_enabled();
+    Ok(settings)
 }
 
 #[tauri::command]
@@ -259,6 +261,7 @@ pub async fn update_settings(
     state: State<'_, AppState>,
     settings: AppSettings,
 ) -> Result<(), String> {
+    crate::native_messaging::registry::set_autostart_enabled(settings.launch_on_startup)?;
     state
         .engine
         .set_speed_limit(settings.global_speed_limit_bytes);

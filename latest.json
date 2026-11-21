@@ -1,7 +1,7 @@
 {
   "version": "0.1.0",
-  "notes": "Mak Download Manager v0.1.0: Akış/video sitelerinde sakinleştirilmiş, küçük ve göz yormayan MDM İndir video butonu (kaydırma bekleme süresi + tek aktif feed videosu), tarayıcı açılışında geçmiş filtrelemesi, tekil uygulama kilidi, SQLite WAL FULL dayanıklılık, otomatik yt-dlp + FFmpeg kurulumu, duyarlı tablo düzeni ve GitHub Releases otomatik güncelleyici.",
+  "notes": "Mak Download Manager v0.1.0: Uygulama kapalıyken yakalanan indirmelerin kalıcı onay dosyası (pending_confirm.json) ve sessiz başlatma (--background) ile kayıpsız yakalanması, Windows Başlangıcı (--autostart) ayarı, sakinleştirilmiş video indirme butonu, tarayıcı geçmiş filtrelemesi, tekil uygulama kilidi, SQLite WAL FULL dayanıklılık ve GitHub Releases otomatik güncelleyici.",
   "setup_url": "https://github.com/mertalikocak/mdm/releases/latest/download/Mak.Download.Manager_0.1.0_x64-setup.exe",
-  "sha256": "b2184b0123ac71e2514b5ab650a48d7c2fa2acbb803ab9a5bf31487fc528e2ce",
-  "published_at": "2026-11-16T18:53:06Z"
+  "sha256": "91c7fe3e31437b357ad80e9d3636c9b7159aefc48031d8561ae64d001c942843",
+  "published_at": "2026-11-21T20:38:31Z"
 }

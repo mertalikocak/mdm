@@ -24,6 +24,11 @@ pub fn run() {
     let mut builder = tauri::Builder::default();
 
     builder = builder.setup(|app| {
+        if std::env::args().any(|a| a == "--background" || a == "--autostart") {
+            if let Some(main_win) = app.get_webview_window("main") {
+                let _ = main_win.hide();
+            }
+        }
         let app_handle = app.handle().clone();
 
         // Database directory in local app data (%LOCALAPPDATA%\mdm)

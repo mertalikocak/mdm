@@ -53,6 +53,7 @@ export interface AppSettings {
   default_segments: number;
   global_speed_limit_bytes: number | null;
   theme: 'dark' | 'light';
+  launch_on_startup?: boolean;
 }
 
 export type FilterCategory =

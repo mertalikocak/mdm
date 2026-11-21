@@ -427,6 +427,29 @@ export const SettingsModal: React.FC<Props> = ({
             )}
           </div>
 
+          {/* Windows Startup */}
+          <div className="p-3 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#181b20] flex items-center justify-between gap-3">
+            <div>
+              <div className="text-xs font-semibold text-slate-800 dark:text-slate-200">
+                Windows Başlangıcı
+              </div>
+              <p className="text-[10.5px] text-slate-500 dark:text-slate-400 mt-0.5">
+                Bilgisayar başlatıldığında MDM'yi sistem tepsisinde otomatik aç
+              </p>
+            </div>
+            <label className="relative inline-flex items-center cursor-pointer shrink-0">
+              <input
+                type="checkbox"
+                checked={Boolean(current.launch_on_startup)}
+                onChange={(e) =>
+                  setCurrent({ ...current, launch_on_startup: e.target.checked })
+                }
+                className="sr-only peer"
+              />
+              <div className="w-9 h-5 bg-slate-300 dark:bg-slate-700 rounded-full peer peer-checked:bg-[#0078d7] after:content-[''] after:absolute after:top-0.5 after:left-[2px] after:bg-white after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:after:translate-x-4" />
+            </label>
+          </div>
+
           {/* Theme */}
           <div>
             <label className="block text-[11px] font-semibold text-slate-700 dark:text-slate-300 mb-1">

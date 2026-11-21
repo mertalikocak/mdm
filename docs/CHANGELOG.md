@@ -244,3 +244,19 @@
 - `cmd /c "node --check browser-extension/content.js"` -> exit code `0`.
 - Synced extension files, rebuilt `mdm-browser-extension-v1.0.0.zip`, `mdm-portable-v0.1.0-x64.zip`, and NSIS installer (`makensis.exe /V2`), updated `latest.json` (`sha256: b2184b0123ac71e2514b5ab650a48d7c2fa2acbb803ab9a5bf31487fc528e2ce`).
 **Known issues:** Browser extensions loaded from unpacked folders must be reloaded (`chrome://extensions`) to pick up the updated `content.js` / `content.css`.
+
+### [2026-11-21] - Cold-Start Download Capture Handoff & Windows Startup Setting
+
+**Summary:** Fixed cold-start race condition where intercepted downloads opened only the main window instead of the confirmation dialog when MDM was exited, and added a **"Windows Başlangıcı"** setting to launch MDM minimized in the system tray at login.
+**Modified files:** `src-tauri/src/native_messaging/mod.rs`, `src-tauri/src/native_messaging/ipc.rs`, `src-tauri/src/native_messaging/registry.rs`, `src-tauri/src/bin/mdm_host.rs`, `src-tauri/src/lib.rs`, `src-tauri/src/engine/task.rs`, `src-tauri/src/commands.rs`, `src/types/download.ts`, `src/mock/mockData.ts`, `src/App.tsx`, `src/components/SettingsModal.tsx`, `latest.json`, `docs/PROJECT_CONTEXT.md`.
+**Technical details:**
+- Added `launch_mdm_app_with_args(&["--background"])` (`native_messaging/mod.rs`) and `16x250ms` IPC retry (`bin/mdm_host.rs`) so `AddDownload`/`ProbeVideo` requests launch MDM silently before handing off over IPC.
+- Added `--background` / `--autostart` initial hide in `lib.rs` `setup()`.
+- Persisted confirm payload with a unique `request_id` via `persist_pending_confirm()` in `ipc.rs` before emitting `"open-download-confirm"` so unmounted WebView startup picks up the pending request cleanly without duplicates (`openConfirmPayload` + `lastConfirmRequestIdRef` in `src/App.tsx`).
+- Added `launch_on_startup` to `AppSettings` and `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` registry integration (`is_autostart_enabled`, `set_autostart_enabled`) exposed in `SettingsModal.tsx`.
+**Database changes:** None (`launch_on_startup` defaults cleanly via `#[serde(default)]` and reads live HKCU state in `get_settings`).
+**Tests:**
+- `cmd /c "npx tsc --noEmit && npm run build"` -> exit code `0` (`vite` built 1607 modules in `16.84s`, `prepare-resources.cjs` OK).
+- `cmd /c "cd src-tauri && cargo test && cargo build --release --bins --features custom-protocol"` -> exit code `0` (`tests\integration_tests.rs`: 31 passed, 0 failed in `4.07s`; release built in `5m 40s`).
+- Synced binaries, rebuilt NSIS installer & ZIPs, updated `latest.json` (`sha256: 91c7fe3e31437b357ad80e9d3636c9b7159aefc48031d8561ae64d001c942843`).
+**Known issues:** Requires reinstalling or updating local binaries to apply cold-start `mdm.exe`/`mdm_host.exe` fixes.

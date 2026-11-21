@@ -64,6 +64,8 @@ pub struct AppSettings {
     pub default_segments: usize,
     pub global_speed_limit_bytes: Option<u64>,
     pub theme: String,
+    #[serde(default)]
+    pub launch_on_startup: bool,
 }
 
 impl Default for AppSettings {
@@ -75,6 +77,7 @@ impl Default for AppSettings {
             default_segments: 8,
             global_speed_limit_bytes: None,
             theme: "dark".to_string(),
+            launch_on_startup: false,
         }
     }
 }

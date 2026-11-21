@@ -120,4 +120,5 @@ export const INITIAL_MOCK_SETTINGS: AppSettings = {
   default_segments: 8,
   global_speed_limit_bytes: null,
   theme: 'dark',
+  launch_on_startup: false,
 };

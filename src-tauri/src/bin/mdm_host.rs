@@ -66,8 +66,16 @@ async fn main() {
                             Err(e) => {
                                 let mut retry_resp = None;
                                 if !matches!(parsed_req, ExtensionRequest::Ping) {
-                                    mdm_lib::native_messaging::launch_mdm_app();
-                                    for _ in 0..10 {
+                                    let is_confirm_launch = matches!(
+                                        parsed_req,
+                                        ExtensionRequest::AddDownload { .. } | ExtensionRequest::ProbeVideo { .. }
+                                    );
+                                    if is_confirm_launch {
+                                        mdm_lib::native_messaging::launch_mdm_app_with_args(&["--background"]);
+                                    } else {
+                                        mdm_lib::native_messaging::launch_mdm_app();
+                                    }
+                                    for _ in 0..16 {
                                         tokio::time::sleep(std::time::Duration::from_millis(250)).await;
                                         if let Ok(resp) = mdm_lib::native_messaging::ipc::send_ipc_to_app(&parsed_req).await {
                                             retry_resp = Some(resp);

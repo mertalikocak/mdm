@@ -82,13 +82,15 @@ SQLite database initialized in `%LOCALAPPDATA%\mdm` (WAL mode):
 
 ## Session Handoff
 - **Completed this session**:
-  - Redesigned the browser extension's floating video grabber button (`browser-extension/content.css`, `browser-extension/content.js`) so scrolling feeds like Facebook no longer flash distracting, oversized bright buttons:
-    - Replaced bright neon cyan/green glow & large `16x16` icon badge with a compact, low-glare dark translucent chip (`rgba(18, 20, 24, 0.72)`, `opacity: 0.78`, `13x13` muted icon, `"MDM İndir"` label).
-    - Added scroll settle (`1200ms`) and continuous visibility dwell (`1000ms`) delays plus fast hover reveal (`250ms`), increased minimum video rect size (`200x120` with substantial viewport overlap), and limited feed pages (`facebook.com`, `instagram.com`, `x.com`, `tiktok.com`, `reddit.com`) to showing at most 1 centered/hovered panel at a time.
-  - Verified `node --check browser-extension/content.js` (exit 0), synced extension across local & distribution directories, rebuilt `mdm-browser-extension-v1.0.0.zip`, `mdm-portable-v0.1.0-x64.zip`, NSIS installer `Mak Download Manager_0.1.0_x64-setup.exe` (SHA-256 `b2184b0123ac71e2514b5ab650a48d7c2fa2acbb803ab9a5bf31487fc528e2ce`), and updated `latest.json`.
-- **Remaining/incomplete work**: Push updated commit to `origin main` and re-upload updated `v0.1.0` Release assets on GitHub.
-- **Current implementation status**: Extension UI/timing fix verified and packaged; committing & uploading to GitHub.
+  - Fixed cold-start loss of intercepted downloads when MDM is closed (`src-tauri/src/native_messaging/mod.rs`, `src-tauri/src/native_messaging/ipc.rs`, `src-tauri/src/bin/mdm_host.rs`, `src-tauri/src/lib.rs`, `src/App.tsx`):
+    - Added `launch_mdm_app_with_args(&["--background"])` and extended `mdm_host.rs` IPC retry loop to `16x250ms`.
+    - Added `--background` / `--autostart` silent window hide in `lib.rs` `setup()`.
+    - Added `persist_pending_confirm()` + unique `request_id` in `ipc.rs` BEFORE `emit("open-download-confirm")`, and deduplicated `openConfirmPayload()` handler in `src/App.tsx` via `lastConfirmRequestIdRef`.
+  - Added **"Windows Başlangıcı"** setting (`launch_on_startup` in `AppSettings`, `is_autostart_enabled` / `set_autostart_enabled` writing `HKCU\Software\Microsoft\Windows\CurrentVersion\Run /v MakDownloadManager` with `--autostart`, wired through `get_settings`/`update_settings` in `commands.rs` and toggled in `src/components/SettingsModal.tsx`).
+  - Verified `npx tsc --noEmit && npm run build` (exit 0, `16.84s`), `cargo test` (`31 passed, 0 failed` in `4.07s`), `cargo build --release --bins --features custom-protocol` (`5m 40s`), synced binaries, rebuilt NSIS installer (SHA-256 `91c7fe3e31437b357ad80e9d3636c9b7159aefc48031d8561ae64d001c942843`), and refreshed `latest.json`.
+- **Remaining/incomplete work**: Commit & push to `origin main`, and refresh `v0.1.0` Release assets on GitHub.
+- **Current implementation status**: All code, tests, binaries, NSIS installer, and docs updated cleanly.
 - **Known errors or blockers**: None.
-- **Exact next recommended step**: Push to `main`, update `v0.1.0` Release assets, and reload the unpacked extension in Chrome/Brave.
-- **Important files to inspect when continuing**: `browser-extension/content.css`, `browser-extension/content.js`, `latest.json`.
-- **Tests still to be executed**: Live browsing test on Facebook feed / Reels to confirm calm, single-panel, non-intrusive reveal timing.
+- **Exact next recommended step**: Push to `main`, update `v0.1.0` Release assets, and test cold-start interception + Windows startup toggle live.
+- **Important files to inspect when continuing**: `src-tauri/src/native_messaging/ipc.rs`, `src-tauri/src/native_messaging/registry.rs`, `src-tauri/src/bin/mdm_host.rs`, `src-tauri/src/lib.rs`, `src/App.tsx`, `src/components/SettingsModal.tsx`.
+- **Tests still to be executed**: Live test of cold-start extension download interception (app exited from tray) and Windows startup reboot verification.

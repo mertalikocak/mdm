@@ -199,6 +199,16 @@ async fn handle_tcp_ipc_client(
     let _ = stream.flush().await;
 }
 
+fn persist_pending_confirm(payload: &serde_json::Value) {
+    let app_data_dir = match std::env::var("LOCALAPPDATA") {
+        Ok(local) => std::path::PathBuf::from(local).join("mdm"),
+        Err(_) => std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from(".")),
+    };
+    let _ = std::fs::create_dir_all(&app_data_dir);
+    let pending_path = app_data_dir.join("pending_confirm.json");
+    let _ = std::fs::write(&pending_path, payload.to_string());
+}
+
 fn bring_dialog_window_to_front(app_handle: &AppHandle) {
     if let Some(main_win) = app_handle.get_webview_window("main") {
         let _ = main_win.set_title("Dosya İndirme Bilgisi");
@@ -286,6 +296,7 @@ pub async fn process_ipc_request(
             let segments = settings.default_segments;
 
             let payload = serde_json::json!({
+                "request_id": uuid::Uuid::new_v4().to_string(),
                 "url": url,
                 "filename": filename.clone(),
                 "destination_dir": target_dir,
@@ -295,6 +306,7 @@ pub async fn process_ipc_request(
                 "user_agent": user_agent,
             });
 
+            persist_pending_confirm(&payload);
             bring_dialog_window_to_front(app_handle);
             let _ = app_handle.emit("open-download-confirm", &payload);
 
@@ -316,9 +328,8 @@ pub async fn process_ipc_request(
             title,
         } => {
             // Open compact video modal immediately; AddDownloadModal performs async video analysis
-            bring_dialog_window_to_front(app_handle);
-
             let payload = serde_json::json!({
+                "request_id": uuid::Uuid::new_v4().to_string(),
                 "url": url,
                 "mode": "video",
                 "referrer": referrer,
@@ -326,6 +337,8 @@ pub async fn process_ipc_request(
                 "user_agent": user_agent,
                 "filename": title.clone(),
             });
+            persist_pending_confirm(&payload);
+            bring_dialog_window_to_front(app_handle);
             let _ = app_handle.emit("open-download-confirm", &payload);
 
             ExtensionResponse::DownloadAdded {

@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo, useCallback } from 'react';
+import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import { Sidebar } from './components/Sidebar';
 import { Navbar } from './components/Navbar';
 import { DownloadTable } from './components/DownloadTable';
@@ -181,6 +181,45 @@ export const App: React.FC = () => {
   const [activeProcessTaskId, setActiveProcessTaskId] = useState<string | null>(
     shotParams.shot === 'progress' ? 'mock-1' : null
   );
+  const lastConfirmRequestIdRef = useRef<string | null>(null);
+
+  const openConfirmPayload = useCallback(async (payload: any, fromLiveEvent: boolean) => {
+    if (!payload || !payload.url) return;
+    if (payload.request_id && lastConfirmRequestIdRef.current === payload.request_id) {
+      return;
+    }
+    if (payload.request_id) {
+      lastConfirmRequestIdRef.current = payload.request_id;
+    }
+    if (fromLiveEvent) {
+      invokeTauri('check_pending_confirm').catch(() => {});
+    }
+
+    const isVideoMode =
+      payload.mode === 'video' ||
+      /(youtube\.com|youtu\.be|vimeo\.com|dailymotion\.com|tiktok\.com|twitter\.com|x\.com)/i.test(payload.url);
+
+    setPendingDownload({
+      url: payload.url,
+      filename: payload.filename || undefined,
+      destinationDir: payload.destination_dir || undefined,
+      segments: payload.segments || undefined,
+      mode: isVideoMode ? 'video' : 'file',
+      videoData: payload.video_data || undefined,
+      cookies: payload.cookies || undefined,
+      referrer: payload.referrer || undefined,
+      userAgent: payload.user_agent || undefined,
+      error: payload.error || undefined,
+    });
+    setIsAddModalOpen(true);
+    setIsCompactDialogMode(true);
+
+    await openCompactWindow(
+      isVideoMode ? 'Video İndirme Bilgisi' : 'Dosya İndirme Bilgisi',
+      520,
+      340
+    );
+  }, []);
 
   // Sync theme with DOM
   useEffect(() => {
@@ -198,30 +237,13 @@ export const App: React.FC = () => {
       try {
         const pending = await invokeTauri<any>('check_pending_confirm');
         if (pending && pending.url) {
-          const isVideoMode =
-            pending.mode === 'video' ||
-            /(youtube\.com|youtu\.be|vimeo\.com|dailymotion\.com|tiktok\.com|twitter\.com|x\.com)/i.test(pending.url);
-          setPendingDownload({
-            url: pending.url,
-            filename: pending.filename || undefined,
-            destinationDir: pending.destination_dir || undefined,
-            segments: pending.segments || undefined,
-            mode: isVideoMode ? 'video' : 'file',
-            videoData: pending.video_data || undefined,
-            cookies: pending.cookies || undefined,
-            referrer: pending.referrer || undefined,
-            userAgent: pending.user_agent || undefined,
-            error: pending.error || undefined,
-          });
-          setIsAddModalOpen(true);
-          setIsCompactDialogMode(true);
-          await openCompactWindow('Dosya İndirme Bilgisi', 520, 340);
+          await openConfirmPayload(pending, false);
         }
       } catch (err) {
         console.warn('check_pending_confirm check error:', err);
       }
     })();
-  }, []);
+  }, [openConfirmPayload]);
 
   // Load initial tasks & settings
   const refreshTasks = useCallback(async () => {
@@ -315,29 +337,7 @@ export const App: React.FC = () => {
 
         // Listen for IDM-style external download confirmation requests (e.g. from Chrome extension)
         unlistenConfirm = await listen<any>('open-download-confirm', async (event) => {
-          const payload = event.payload;
-          if (payload && payload.url) {
-            const isVideoMode =
-              payload.mode === 'video' ||
-              /(youtube\.com|youtu\.be|vimeo\.com|dailymotion\.com|tiktok\.com|twitter\.com|x\.com)/i.test(payload.url);
-
-            setPendingDownload({
-              url: payload.url,
-              filename: payload.filename || undefined,
-              destinationDir: payload.destination_dir || undefined,
-              segments: payload.segments || undefined,
-              mode: isVideoMode ? 'video' : 'file',
-              videoData: payload.video_data || undefined,
-              cookies: payload.cookies || undefined,
-              referrer: payload.referrer || undefined,
-              userAgent: payload.user_agent || undefined,
-              error: payload.error || undefined,
-            });
-            setIsAddModalOpen(true);
-            setIsCompactDialogMode(true);
-
-            await openCompactWindow('Dosya İndirme Bilgisi', 520, 340);
-          }
+          await openConfirmPayload(event.payload, true);
         });
 
         // Restore full dashboard size when clicking tray icon

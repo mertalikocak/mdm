@@ -372,6 +372,11 @@ fn is_mdm_app_running() -> bool {
 
 /// Launch or bring mdm.exe to foreground on Windows
 pub fn launch_mdm_app() -> bool {
+    launch_mdm_app_with_args(&[])
+}
+
+/// Launch mdm.exe with optional arguments (e.g. ["--background"] for silent startup)
+pub fn launch_mdm_app_with_args(extra_args: &[&str]) -> bool {
     if is_mdm_app_running() {
         return true;
     }
@@ -387,21 +392,24 @@ pub fn launch_mdm_app() -> bool {
             if let Some(dir) = current_exe.parent() {
                 let mdm_candidate = dir.join("mdm.exe");
                 if mdm_candidate.is_file() {
-                    let res = Command::new(mdm_candidate)
-                        .creation_flags(CREATE_NO_WINDOW)
-                        .spawn();
-                    return res.is_ok();
+                    let mut cmd = Command::new(mdm_candidate);
+                    cmd.args(extra_args);
+                    cmd.creation_flags(CREATE_NO_WINDOW);
+                    return cmd.spawn().is_ok();
                 }
             }
         }
         // Fallback: start via system PATH
-        let res = Command::new("mdm.exe")
-            .creation_flags(CREATE_NO_WINDOW)
-            .spawn();
-        return res.is_ok();
+        let mut cmd = Command::new("mdm.exe");
+        cmd.args(extra_args);
+        cmd.creation_flags(CREATE_NO_WINDOW);
+        return cmd.spawn().is_ok();
     }
     #[cfg(not(target_os = "windows"))]
-    false
+    {
+        let _ = extra_args;
+        false
+    }
 }
 
 /// Starts the MDM application if not already running

@@ -105,6 +105,80 @@ pub fn register_native_host(explicit_path: Option<&Path>) -> Result<PathBuf, Str
     Ok(manifest_path)
 }
 
+/// Checks if MDM is registered in HKCU\...\Run for Windows startup
+pub fn is_autostart_enabled() -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        use std::process::Command;
+        const CREATE_NO_WINDOW: u32 = 0x08000000;
+
+        let output = Command::new("reg")
+            .args([
+                "query",
+                r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run",
+                "/v",
+                "MakDownloadManager",
+            ])
+            .creation_flags(CREATE_NO_WINDOW)
+            .output();
+
+        if let Ok(out) = output {
+            return out.status.success();
+        }
+    }
+    false
+}
+
+/// Enables or disables starting MDM automatically on Windows login (minimized to tray via --autostart)
+pub fn set_autostart_enabled(enabled: bool) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        use std::process::Command;
+        const CREATE_NO_WINDOW: u32 = 0x08000000;
+
+        let run_key = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
+        if enabled {
+            let current_exe = std::env::current_exe()
+                .map_err(|e| format!("Uygulama yolu alınamadı: {}", e))?;
+            let command_val = format!("\"{}\" --autostart", current_exe.to_string_lossy());
+            let out = Command::new("reg")
+                .args([
+                    "add",
+                    run_key,
+                    "/v",
+                    "MakDownloadManager",
+                    "/t",
+                    "REG_SZ",
+                    "/d",
+                    &command_val,
+                    "/f",
+                ])
+                .creation_flags(CREATE_NO_WINDOW)
+                .output()
+                .map_err(|e| format!("Başlangıç kaydı eklenemedi: {}", e))?;
+
+            if !out.status.success() {
+                return Err(format!(
+                    "Başlangıç kaydı güncellenemedi: {}",
+                    String::from_utf8_lossy(&out.stderr).trim()
+                ));
+            }
+        } else {
+            let _ = Command::new("reg")
+                .args(["delete", run_key, "/v", "MakDownloadManager", "/f"])
+                .creation_flags(CREATE_NO_WINDOW)
+                .output();
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = enabled;
+    }
+    Ok(())
+}
+
 /// Unregisters MDM Native Messaging Host registry keys and deletes the manifest file.
 /// Never touches user database or downloaded files.
 pub fn unregister_native_host() -> Result<(), String> {
