@@ -1,6 +1,9 @@
+use crate::engine::probe::{has_explicit_html_extension, is_html_content_type};
 use crate::engine::task::SegmentProgress;
 use futures_util::StreamExt;
-use reqwest::header::{CONTENT_RANGE, COOKIE, RANGE, REFERER, USER_AGENT};
+use reqwest::header::{
+    CONTENT_DISPOSITION, CONTENT_RANGE, CONTENT_TYPE, COOKIE, RANGE, REFERER, USER_AGENT,
+};
 use reqwest::Client;
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
@@ -86,6 +89,8 @@ pub enum WorkerError {
     Cancelled,
     #[error("Unexpected server status: {0}")]
     HttpStatus(u16),
+    #[error("Sunucu dosya yerine HTML sayfası döndürdü ({0}). Oturum veya çerez süresi dolmuş olabilir.")]
+    HtmlResponseInsteadOfFile(String),
     #[error("Server ignored HTTP Range request and returned HTTP {0}")]
     RangeIgnoredByServer(u16),
     #[error("Invalid Content-Range header from server: expected start {expected}, got {actual:?}")]
@@ -207,6 +212,24 @@ impl DownloadWorker {
             res = req.send() => res?,
         };
         let status = resp.status();
+        if !status.is_success() && status.as_u16() != 206 {
+            return Err(WorkerError::HttpStatus(status.as_u16()));
+        }
+
+        if let Some(raw_ct) = resp.headers().get(CONTENT_TYPE).and_then(|v| v.to_str().ok()) {
+            if is_html_content_type(raw_ct) {
+                let is_attachment = resp
+                    .headers()
+                    .get(CONTENT_DISPOSITION)
+                    .and_then(|v| v.to_str().ok())
+                    .map(|d| d.to_ascii_lowercase().contains("attachment"))
+                    .unwrap_or(false);
+                if !is_attachment && !has_explicit_html_extension(dest_path) {
+                    let mime = raw_ct.split(';').next().unwrap_or("text/html").trim().to_string();
+                    return Err(WorkerError::HtmlResponseInsteadOfFile(mime));
+                }
+            }
+        }
 
         if supports_range && existing_len > 0 {
             if status.as_u16() != 206 {
@@ -240,14 +263,9 @@ impl DownloadWorker {
                     total_counter.store(existing_len + rem, Ordering::SeqCst);
                 }
             }
-        } else {
-            if !status.is_success() && status.as_u16() != 206 {
-                return Err(WorkerError::HttpStatus(status.as_u16()));
-            }
-            if let Some(len) = resp.content_length() {
-                if len > 0 {
-                    total_counter.store(len, Ordering::SeqCst);
-                }
+        } else if let Some(len) = resp.content_length() {
+            if len > 0 {
+                total_counter.store(len, Ordering::SeqCst);
             }
         }
 

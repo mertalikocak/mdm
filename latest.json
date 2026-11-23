@@ -1,7 +1,7 @@
 {
   "version": "0.1.0",
-  "notes": "Mak Download Manager v0.1.0: Uygulama kapalıyken yakalanan indirmelerin kalıcı onay dosyası (pending_confirm.json) ve sessiz başlatma (--background) ile kayıpsız yakalanması, Windows Başlangıcı (--autostart) ayarı, sakinleştirilmiş video indirme butonu, tarayıcı geçmiş filtrelemesi, tekil uygulama kilidi, SQLite WAL FULL dayanıklılık ve GitHub Releases otomatik güncelleyici.",
+  "notes": "Mak Download Manager v0.1.0: XDM mimarisi entegrasyonu (webRequest gerçek ağ başlıkları, Cookie/Referer/User-Agent taşıma, sadece onDeterminingFilename yakalaması, 3 KB HTML hata sayfası koruması ve çoklu parça 403/429/503 tek akış geri dönüşü), soğuk başlatmada yakalama koruması, Windows Başlangıcı ve otomatik güncelleyici.",
   "setup_url": "https://github.com/mertalikocak/mdm/releases/latest/download/Mak.Download.Manager_0.1.0_x64-setup.exe",
-  "sha256": "91c7fe3e31437b357ad80e9d3636c9b7159aefc48031d8561ae64d001c942843",
-  "published_at": "2026-11-21T20:38:31Z"
+  "sha256": "255cf8f30868a19f3f59d153f96433acfdd92ab0c5ce3dea4decdfd197e206e4",
+  "published_at": "2026-11-23T08:03:00Z"
 }

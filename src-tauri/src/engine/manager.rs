@@ -113,7 +113,7 @@ impl DownloadManager {
         referrer: Option<String>,
         user_agent: Option<String>,
     ) -> Result<DownloadTask, String> {
-        let probe = crate::engine::probe::probe_url_with_headers(
+        let probe = match crate::engine::probe::probe_url_with_headers(
             &self.client,
             url,
             cookies.as_deref(),
@@ -121,7 +121,36 @@ impl DownloadManager {
             user_agent.as_deref(),
         )
         .await
-        .map_err(|e| e.to_string())?;
+        {
+            Ok(p) => p,
+            Err(e @ crate::engine::probe::ProbeError::UnexpectedHtmlResponse { .. }) => {
+                return Err(e.to_string());
+            }
+            Err(e) => {
+                if let Some(ref f) = custom_filename {
+                    if !f.trim().is_empty() {
+                        tracing::warn!(
+                            "Probe failed for {} ({}), falling back to single-stream download with captured filename",
+                            url,
+                            e
+                        );
+                        crate::engine::probe::ProbeResult {
+                            resolved_url: url.to_string(),
+                            filename: f.clone(),
+                            total_bytes: None,
+                            supports_range: false,
+                            etag: None,
+                            last_modified: None,
+                            content_type: None,
+                        }
+                    } else {
+                        return Err(e.to_string());
+                    }
+                } else {
+                    return Err(e.to_string());
+                }
+            }
+        };
 
         let filename = match custom_filename {
             Some(f) if !f.trim().is_empty() => crate::engine::probe::sanitize_filename(&f),
@@ -642,22 +671,29 @@ impl DownloadManager {
                             match res {
                                 Ok(()) => return Ok(()),
                                 Err(e) => {
+                                    let is_conn_limit = matches!(
+                                        e,
+                                        WorkerError::HttpStatus(403 | 429 | 503)
+                                    );
                                     let is_retryable = match &e {
                                         WorkerError::Network(_)
                                         | WorkerError::IncompleteSegment { .. }
                                         | WorkerError::Io(_) => true,
                                         WorkerError::HttpStatus(code) => {
                                             matches!(*code, 408 | 429 | 500 | 502 | 503 | 504)
+                                                || (*code == 403 && seg_index > 0)
                                         }
                                         _ => false,
                                     };
 
-                                    if *rx.borrow() || !is_retryable || attempt >= max_retries {
+                                    let seg_retry_cap = if is_conn_limit { 2 } else { max_retries };
+                                    if *rx.borrow() || !is_retryable || attempt >= seg_retry_cap {
                                         return Err(e);
                                     }
 
                                     attempt += 1;
-                                    let backoff = Duration::from_millis(600 * attempt as u64);
+                                    let base_delay = if is_conn_limit { 1100 } else { 600 };
+                                    let backoff = Duration::from_millis(base_delay * attempt as u64);
                                     let mut sleep_rx = rx.clone();
                                     tokio::select! {
                                         biased;
@@ -693,14 +729,18 @@ impl DownloadManager {
                 }
 
                 let mut segment_error = None;
-                let mut range_ignored = false;
+                let mut fallback_to_single = false;
                 let mut task_iter = seg_tasks.into_iter();
                 while let Some(handle) = task_iter.next() {
                     match handle.await {
                         Ok(Ok(())) => {}
                         Ok(Err(e)) => {
-                            if matches!(e, WorkerError::RangeIgnoredByServer(_)) {
-                                range_ignored = true;
+                            if matches!(
+                                e,
+                                WorkerError::RangeIgnoredByServer(_)
+                                    | WorkerError::HttpStatus(403 | 416 | 429 | 503)
+                            ) {
+                                fallback_to_single = true;
                             }
                             segment_error = Some(e.to_string());
                             let _ = worker_cancel_tx.send(true);
@@ -721,12 +761,13 @@ impl DownloadManager {
                 }
                 fwd_handle.abort();
 
-                if range_ignored && !*cancel_rx.borrow() {
-                    // Server ignored Range header: clean up partial chunks and fall back cleanly to single stream
+                if fallback_to_single && !*cancel_rx.borrow() {
+                    // Server ignored Range header or rejected concurrent CDN connections: clean up and fall back to single stream
                     fell_back_to_single = true;
                     is_multi_flag.store(false, Ordering::Relaxed);
                     cleanup_task_temp_files(&dest_path);
                     downloaded_counter.store(0, Ordering::SeqCst);
+                    tokio::time::sleep(Duration::from_millis(250)).await;
 
                     DownloadWorker::download_single(
                         &client,

@@ -80,6 +80,7 @@ interface Props {
   initialReferrer?: string;
   initialUserAgent?: string;
   initialError?: string;
+  initialFileSize?: number;
 }
 
 const isTauri =
@@ -134,6 +135,7 @@ export const AddDownloadModal: React.FC<Props> = ({
   initialReferrer,
   initialUserAgent,
   initialError,
+  initialFileSize,
 }) => {
   const [mode, setMode] = useState<'file' | 'video'>(initialMode || 'file');
   const [url, setUrl] = useState(initialUrl);
@@ -213,13 +215,25 @@ export const AddDownloadModal: React.FC<Props> = ({
           overrideReferrer ?? referrer ?? initialReferrer,
           overrideUserAgent ?? userAgent ?? initialUserAgent
         );
-        setProbedInfo(info);
-        if (!filenameEditedRef.current && info.filename) {
-          setCustomFilename((prev) => (prev ? prev : info.filename));
+        const resolvedInfo =
+          !info.total_bytes && initialFileSize && initialFileSize > 0
+            ? {
+                ...info,
+                total_bytes: initialFileSize,
+                formatted_size: formatBytes(initialFileSize),
+              }
+            : info;
+        setProbedInfo(resolvedInfo);
+        if (!filenameEditedRef.current && resolvedInfo.filename) {
+          setCustomFilename((prev) => (prev ? prev : resolvedInfo.filename));
         }
       }
     } catch (err: any) {
+      const msg = err?.message || String(err) || '';
       console.warn('Probe failed, fallback to url filename:', err);
+      if (msg.toLowerCase().includes('html')) {
+        setError(msg);
+      }
       const fallbackName = trimmed.split('/').pop()?.split('?')[0] || 'indirilen_dosya.bin';
       if (!filenameEditedRef.current) {
         setCustomFilename((prev) => prev || fallbackName);
@@ -616,7 +630,12 @@ export const AddDownloadModal: React.FC<Props> = ({
               ) : mode === 'file' ? (
                 <div className="flex-1 flex items-center justify-between gap-2 min-w-0 px-1.5 h-[23px] bg-[#e9ecef] dark:bg-[#272d36] border border-slate-300 dark:border-slate-600 rounded-[2px] text-[11px]">
                   <span className="truncate font-medium text-slate-700 dark:text-slate-200">
-                    {probedInfo?.formatted_size || (isProbingFile ? 'Sorgulanıyor...' : 'Bilinmiyor')}
+                    {probedInfo?.formatted_size ||
+                      (initialFileSize && initialFileSize > 0
+                        ? formatBytes(initialFileSize)
+                        : isProbingFile
+                        ? 'Sorgulanıyor...'
+                        : 'Bilinmiyor')}
                   </span>
                   <div className="flex items-center gap-1 shrink-0">
                     <span className="text-[10.5px] text-slate-500 dark:text-slate-400">Parça:</span>

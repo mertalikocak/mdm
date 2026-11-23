@@ -1557,6 +1557,8 @@ async fn test_native_messaging_handle_requests_and_duplicate_detection() {
             referrer: None,
             cookies: None,
             user_agent: None,
+            file_size: None,
+            mime_type: None,
         },
     ).await;
     match bad_url_resp {
@@ -1578,6 +1580,8 @@ async fn test_native_messaging_handle_requests_and_duplicate_detection() {
             referrer: None,
             cookies: None,
             user_agent: None,
+            file_size: None,
+            mime_type: None,
         },
     ).await;
     match ftp_resp {
@@ -1599,6 +1603,8 @@ async fn test_native_messaging_handle_requests_and_duplicate_detection() {
             referrer: None,
             cookies: None,
             user_agent: None,
+            file_size: None,
+            mime_type: None,
         },
     ).await;
 
@@ -1627,6 +1633,8 @@ async fn test_native_messaging_handle_requests_and_duplicate_detection() {
             referrer: None,
             cookies: None,
             user_agent: None,
+            file_size: None,
+            mime_type: None,
         },
     ).await;
 
@@ -1688,6 +1696,8 @@ async fn test_native_messaging_queue_integration_and_security() {
             referrer: None,
             cookies: None,
             user_agent: None,
+            file_size: None,
+            mime_type: None,
         },
     ).await;
 
@@ -1717,6 +1727,8 @@ async fn test_native_messaging_queue_integration_and_security() {
             referrer: None,
             cookies: None,
             user_agent: None,
+            file_size: None,
+            mime_type: None,
         },
     ).await;
 
@@ -1768,6 +1780,189 @@ async fn test_video_manager_ensure_tools_and_scheme_validation() {
         bad_scheme.unwrap_err(),
         "Yalnızca HTTP ve HTTPS video bağlantıları desteklenir."
     );
+
+    let _ = std::fs::remove_dir_all(&temp_root);
+}
+
+#[tokio::test]
+async fn test_probe_rejects_unexpected_html_error_page_for_binary_file() {
+    use mdm_lib::engine::probe::ProbeError;
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+
+    tokio::spawn(async move {
+        while let Ok((mut socket, _)) = listener.accept().await {
+            tokio::spawn(async move {
+                let mut req_buf = vec![0u8; 2048];
+                let n = socket.read(&mut req_buf).await.unwrap_or(0);
+                let req_str = String::from_utf8_lossy(&req_buf[..n]);
+
+                if req_str.contains("/attachment-ok") {
+                    let resp = "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nCONTENT-DISPOSITION: attachment; FILENAME*=UTF-8''Dosya%20Ad%C4%B1.zip\r\nContent-Length: 4096\r\nAccept-Ranges: bytes\r\n\r\n";
+                    let _ = socket.write_all(resp.as_bytes()).await;
+                } else {
+                    let body = b"<html><body>Gofile 3KB error/challenge page</body></html>";
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        body.len()
+                    );
+                    let _ = socket.write_all(resp.as_bytes()).await;
+                    let _ = socket.write_all(body).await;
+                }
+            });
+        }
+    });
+
+    let client = Client::new();
+    let gofile_html_url = format!("http://{}/download/web/abc123/archive.zip", addr);
+    let err = probe_url(&client, &gofile_html_url).await.unwrap_err();
+    assert!(
+        matches!(err, ProbeError::UnexpectedHtmlResponse { .. }),
+        "Expected UnexpectedHtmlResponse, got: {:?}",
+        err
+    );
+
+    let attachment_url = format!("http://{}/attachment-ok", addr);
+    let ok_probe = probe_url(&client, &attachment_url).await.unwrap();
+    assert_eq!(ok_probe.filename, "Dosya Adı.zip");
+    assert_eq!(ok_probe.total_bytes, Some(4096));
+    assert!(ok_probe.supports_range);
+}
+
+#[tokio::test]
+async fn test_worker_rejects_html_body_on_single_download() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+
+    tokio::spawn(async move {
+        while let Ok((mut socket, _)) = listener.accept().await {
+            tokio::spawn(async move {
+                let mut req_buf = vec![0u8; 1024];
+                let _ = socket.read(&mut req_buf).await;
+                let body = b"<!DOCTYPE html><html><body>Login Required</body></html>";
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
+                let _ = socket.write_all(resp.as_bytes()).await;
+                let _ = socket.write_all(body).await;
+            });
+        }
+    });
+
+    let temp_dir = std::env::temp_dir().join(format!("mdm_html_guard_{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&temp_dir).unwrap();
+    let dest_file = temp_dir.join("movie.mp4");
+
+    let client = Client::new();
+    let downloaded = Arc::new(AtomicU64::new(0));
+    let total = Arc::new(AtomicU64::new(0));
+    let (_cancel_tx, cancel_rx) = watch::channel(false);
+
+    let res = DownloadWorker::download_single(
+        &client,
+        &format!("http://{}/movie.mp4", addr),
+        &dest_file.to_string_lossy(),
+        false,
+        downloaded,
+        total,
+        None,
+        cancel_rx,
+        None,
+        None,
+        None,
+    )
+    .await;
+
+    assert!(
+        matches!(res, Err(WorkerError::HtmlResponseInsteadOfFile(_))),
+        "Expected HtmlResponseInsteadOfFile, got: {:?}",
+        res
+    );
+    assert!(!dest_file.exists(), "HTML body must not be finalized as movie.mp4");
+
+    let _ = std::fs::remove_dir_all(&temp_dir);
+}
+
+#[tokio::test]
+async fn test_manager_multi_segment_403_falls_back_to_single_stream() {
+    let payload: Vec<u8> = (0u8..=255).cycle().take(32768).collect();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+
+    let server_payload = Arc::new(payload.clone());
+    tokio::spawn(async move {
+        while let Ok((mut socket, _)) = listener.accept().await {
+            let data = Arc::clone(&server_payload);
+            tokio::spawn(async move {
+                let mut req_buf = vec![0u8; 2048];
+                let n = socket.read(&mut req_buf).await.unwrap_or(0);
+                let req_str = String::from_utf8_lossy(&req_buf[..n]).to_ascii_lowercase();
+
+                if req_str.contains("range: bytes=0-0\r\n") {
+                    let resp = format!(
+                        "HTTP/1.1 206 Partial Content\r\nContent-Type: application/octet-stream\r\nContent-Range: bytes 0-0/{}\r\nContent-Length: 1\r\n\r\n",
+                        data.len()
+                    );
+                    let _ = socket.write_all(resp.as_bytes()).await;
+                    let _ = socket.write_all(&data[0..1]).await;
+                } else if req_str.contains("range: bytes=") {
+                    // Simulate CDN connection limit rejecting multi-segment ranged requests with 403
+                    let resp = "HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+                    let _ = socket.write_all(resp.as_bytes()).await;
+                } else {
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        data.len()
+                    );
+                    let _ = socket.write_all(resp.as_bytes()).await;
+                    let _ = socket.write_all(&data).await;
+                }
+            });
+        }
+    });
+
+    let temp_root = std::env::temp_dir().join(format!("mdm_seg403_{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&temp_root).unwrap();
+    let db = Arc::new(Database::new(temp_root.join("test.db")).unwrap());
+    let engine = Arc::new(DownloadManager::new(Arc::clone(&db), 2));
+
+    let url = format!("http://{}/cdn_archive.bin", addr);
+    let task = engine
+        .add_task_with_options(
+            &url,
+            Some("cdn_archive.bin".to_string()),
+            &temp_root.to_string_lossy(),
+            4,
+            true,
+            None,
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+
+    engine.process_queue().await;
+
+    let mut completed = false;
+    for _ in 0..30 {
+        tokio::time::sleep(tokio::time::Duration::from_millis(250)).await;
+        let tasks = db.list_tasks().unwrap();
+        if let Some(t) = tasks.iter().find(|t| t.id == task.id) {
+            if t.status == DownloadStatus::Completed {
+                completed = true;
+                break;
+            }
+            if t.status == DownloadStatus::Failed {
+                panic!("Task unexpectedly failed: {:?}", t.error_message);
+            }
+        }
+    }
+
+    assert!(completed, "Task should fall back to single stream and complete!");
+    let final_bytes = std::fs::read(&task.destination_path).unwrap();
+    assert_eq!(final_bytes, payload);
 
     let _ = std::fs::remove_dir_all(&temp_root);
 }

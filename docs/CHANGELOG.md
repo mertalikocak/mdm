@@ -260,3 +260,21 @@
 - `cmd /c "cd src-tauri && cargo test && cargo build --release --bins --features custom-protocol"` -> exit code `0` (`tests\integration_tests.rs`: 31 passed, 0 failed in `4.07s`; release built in `5m 40s`).
 - Synced binaries, rebuilt NSIS installer & ZIPs, updated `latest.json` (`sha256: 91c7fe3e31437b357ad80e9d3636c9b7159aefc48031d8561ae64d001c942843`).
 **Known issues:** Requires reinstalling or updating local binaries to apply cold-start `mdm.exe`/`mdm_host.exe` fixes.
+
+### [2026-11-23] - XDM-Inspired Browser Capture, HTML Error Guard & Multi-Segment Resilience
+
+**Summary:** Investigated `xdm-master` architecture with `/code-reviewer` practices and integrated real-time browser wire header capture, HTML-instead-of-binary rejection guards, single-roundtrip `GET Range` probing, RFC 5987 filename decoding, and multi-segment `403`/`429`/`503` single-stream fallback to resolve Gofile capture failures and 3 KB HTML downloads.
+**Modified files:** `browser-extension/manifest.json`, `browser-extension/background.js`, `src-tauri/src/engine/probe.rs`, `src-tauri/src/engine/worker.rs`, `src-tauri/src/engine/manager.rs`, `src-tauri/src/native_messaging/mod.rs`, `src-tauri/src/native_messaging/ipc.rs`, `src-tauri/tests/integration_tests.rs`, `src/App.tsx`, `src/components/AddDownloadModal.tsx`, `latest.json`, `docs/DECISIONS.md`, `docs/PROJECT_CONTEXT.md`.
+**Technical details:**
+- Added `"tabs"` permission and bounded `webRequest.onSendHeaders` / `onHeadersReceived` / `onErrorOccurred` wire tracker in `background.js`, removed `downloads.onCreated` premature interception so captures happen exclusively at `downloads.onDeterminingFilename`, skipped non-`GET` and non-attachment HTML responses, merged wire + browser cookies, added `tabId` fallback referrer, and forwarded `file_size`/`mime_type`.
+- Switched `probe_url_with_headers` (`probe.rs`) to `GET Range: bytes=0-0` first (with `HEAD` fallback), added `ProbeError::UnexpectedHtmlResponse` and `WorkerError::HtmlResponseInsteadOfFile` (`worker.rs`) to block saving 3 KB HTML challenge/error pages over binary filenames, and upgraded case-insensitive `filename*=`/`filename=` parsing with path leaf stripping.
+- Updated `manager.rs` so `UnexpectedHtmlResponse` is never bypassed, non-HTML probe failures can fall back cleanly when captured filename is known, and concurrent segment refusals (`403/416/429/503`) retry briefly and fall back cleanly to `DownloadWorker::download_single`.
+- Wired `file_size` and `mime_type` through `ExtensionRequest::AddDownload`, `ipc.rs`, `App.tsx`, and `AddDownloadModal.tsx` (also surfacing HTML probe errors in the dialog).
+**Database changes:** None.
+**Tests:**
+- `cmd /c "node --check browser-extension\background.js"` -> exit code `0`.
+- `cmd /c "npx tsc --noEmit && npm run build"` -> exit code `0` (`vite` built 1607 modules in `4.46s`, `prepare-resources.cjs` OK).
+- `cmd /c "cd src-tauri && cargo test"` -> exit code `0` (`tests\integration_tests.rs`: 34 passed, 0 failed in `4.11s`, including 3 new XDM resilience tests).
+- `cmd /c "cd src-tauri && cargo build --release --bins --features custom-protocol"` -> exit code `0` (`3m 51s`).
+- Rebuilt NSIS setup EXE (`sha256: 255cf8f30868a19f3f59d153f96433acfdd92ab0c5ce3dea4decdfd197e206e4`) and extension/portable/setup ZIP archives.
+**Known issues:** Existing unpacked Chrome/Brave extension users must click Reload in `chrome://extensions` / `brave://extensions` to pick up `manifest.json` (`tabs`) and `background.js`.

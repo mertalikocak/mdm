@@ -22,6 +22,10 @@ pub enum ExtensionRequest {
         referrer: Option<String>,
         cookies: Option<String>,
         user_agent: Option<String>,
+        #[serde(default)]
+        file_size: Option<u64>,
+        #[serde(default)]
+        mime_type: Option<String>,
     },
     ProbeVideo {
         url: String,
@@ -149,6 +153,8 @@ pub async fn handle_extension_request(
             referrer,
             cookies,
             user_agent,
+            file_size: _,
+            mime_type: _,
         } => {
             // Validate URL
             let parsed = match url::Url::parse(&url) {

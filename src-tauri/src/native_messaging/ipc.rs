@@ -240,6 +240,8 @@ pub async fn process_ipc_request(
             referrer,
             cookies,
             user_agent,
+            file_size,
+            mime_type,
         } => {
             // 1. Validate URL scheme
             let parsed = match url::Url::parse(&url) {
@@ -304,6 +306,8 @@ pub async fn process_ipc_request(
                 "referrer": referrer,
                 "cookies": cookies,
                 "user_agent": user_agent,
+                "file_size": file_size,
+                "mime_type": mime_type,
             });
 
             persist_pending_confirm(&payload);

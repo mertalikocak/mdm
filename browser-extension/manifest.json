@@ -11,7 +11,8 @@
     "storage",
     "cookies",
     "notifications",
-    "webRequest"
+    "webRequest",
+    "tabs"
   ],
   "host_permissions": [
     "<all_urls>"

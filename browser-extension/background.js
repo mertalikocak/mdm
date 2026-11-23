@@ -344,6 +344,168 @@ const handledDownloadIds = new Set();
 const pendingNamesById = new Map();
 const fallbackBrowserUrls = new Set();
 
+// XDM-style real-time HTTP header & metadata tracker (captures wire Cookie, Referer, User-Agent, Content-Type/Length)
+const MAX_TRACKED_REQUESTS = 250;
+const requestMap = new Map();
+const observedDownloadsByUrl = new Map();
+
+function pruneOldestEntries(map, maxEntries) {
+  while (map.size > maxEntries) {
+    const oldestKey = map.keys().next().value;
+    if (oldestKey === undefined) break;
+    map.delete(oldestKey);
+  }
+}
+
+function getHeaderValue(headers, targetName) {
+  if (!Array.isArray(headers)) return null;
+  const lower = targetName.toLowerCase();
+  for (const h of headers) {
+    if (h?.name && h.name.toLowerCase() === lower && h.value) {
+      return h.value;
+    }
+  }
+  return null;
+}
+
+function recordObservedDownload(url, meta) {
+  if (!url || !meta) return;
+  observedDownloadsByUrl.delete(url);
+  observedDownloadsByUrl.set(url, { ...meta, updatedAt: Date.now() });
+  pruneOldestEntries(observedDownloadsByUrl, MAX_TRACKED_REQUESTS);
+}
+
+function findObservedDownloadMeta(downloadItem) {
+  const candidates = [downloadItem?.finalUrl, downloadItem?.url].filter(Boolean);
+  const now = Date.now();
+  for (const candidateUrl of candidates) {
+    const entry = observedDownloadsByUrl.get(candidateUrl);
+    if (entry && now - (entry.updatedAt || 0) < 120000) {
+      return entry;
+    }
+  }
+  return null;
+}
+
+function parseFilenameFromContentDisposition(disposition) {
+  if (!disposition) return null;
+  const starMatch = disposition.match(/filename\*\s*=\s*(?:[^']*)'[^']*'([^;\r\n]+)/i);
+  if (starMatch && starMatch[1]) {
+    try {
+      return decodeURIComponent(starMatch[1].trim().replace(/^["']|["']$/g, ""));
+    } catch {
+      return starMatch[1].trim().replace(/^["']|["']$/g, "");
+    }
+  }
+  const quotedMatch = disposition.match(/filename\s*=\s*"([^"]+)"/i);
+  if (quotedMatch && quotedMatch[1]) return quotedMatch[1].trim();
+  const plainMatch = disposition.match(/filename\s*=\s*([^;\r\n]+)/i);
+  if (plainMatch && plainMatch[1]) return plainMatch[1].trim().replace(/^["']|["']$/g, "");
+  return null;
+}
+
+if (chrome.webRequest) {
+  const filterAllHttp = {
+    urls: ["http://*/*", "https://*/*"],
+    types: ["main_frame", "sub_frame", "xmlhttprequest", "media", "object", "other"],
+  };
+
+  if (chrome.webRequest.onSendHeaders) {
+    const onSendHeadersHandler = (details) => {
+      if (!details || !details.requestId || !details.url) return;
+      const prev = requestMap.get(details.requestId);
+      const cookie = getHeaderValue(details.requestHeaders, "cookie") || prev?.cookie || null;
+      const referer = getHeaderValue(details.requestHeaders, "referer") || prev?.referer || null;
+      const userAgent = getHeaderValue(details.requestHeaders, "user-agent") || prev?.userAgent || null;
+      const entry = {
+        requestId: details.requestId,
+        initialUrl: prev?.initialUrl || details.url,
+        url: details.url,
+        method: details.method || prev?.method || "GET",
+        tabId: details.tabId ?? prev?.tabId ?? -1,
+        initiator: details.initiator || details.documentUrl || prev?.initiator || null,
+        cookie,
+        referer,
+        userAgent,
+        contentType: prev?.contentType || null,
+        contentDisposition: prev?.contentDisposition || null,
+        contentLength: prev?.contentLength || null,
+        updatedAt: Date.now(),
+      };
+      requestMap.delete(details.requestId);
+      requestMap.set(details.requestId, entry);
+      pruneOldestEntries(requestMap, MAX_TRACKED_REQUESTS);
+      recordObservedDownload(details.url, entry);
+    };
+
+    try {
+      chrome.webRequest.onSendHeaders.addListener(onSendHeadersHandler, filterAllHttp, [
+        "requestHeaders",
+        "extraHeaders",
+      ]);
+    } catch {
+      chrome.webRequest.onSendHeaders.addListener(onSendHeadersHandler, filterAllHttp, ["requestHeaders"]);
+    }
+  }
+
+  if (chrome.webRequest.onHeadersReceived) {
+    const onHeadersReceivedHandler = (details) => {
+      if (!details || !details.requestId || !details.url) return;
+      const prev = requestMap.get(details.requestId) || {};
+      const contentType = getHeaderValue(details.responseHeaders, "content-type") || prev.contentType || null;
+      const contentDisposition =
+        getHeaderValue(details.responseHeaders, "content-disposition") || prev.contentDisposition || null;
+      const rawLength = getHeaderValue(details.responseHeaders, "content-length");
+      const parsedLength = rawLength ? Number.parseInt(rawLength, 10) : NaN;
+      const contentLength = Number.isFinite(parsedLength) && parsedLength > 0 ? parsedLength : prev.contentLength || null;
+
+      const updated = {
+        ...prev,
+        requestId: details.requestId,
+        initialUrl: prev.initialUrl || details.url,
+        url: details.url,
+        method: details.method || prev.method || "GET",
+        tabId: details.tabId ?? prev.tabId ?? -1,
+        initiator: details.initiator || details.documentUrl || prev.initiator || null,
+        statusCode: details.statusCode,
+        contentType,
+        contentDisposition,
+        contentLength,
+        updatedAt: Date.now(),
+      };
+      requestMap.delete(details.requestId);
+      requestMap.set(details.requestId, updated);
+      pruneOldestEntries(requestMap, MAX_TRACKED_REQUESTS);
+      recordObservedDownload(details.url, updated);
+      if (updated.initialUrl && updated.initialUrl !== details.url) {
+        recordObservedDownload(updated.initialUrl, updated);
+      }
+    };
+
+    try {
+      chrome.webRequest.onHeadersReceived.addListener(onHeadersReceivedHandler, filterAllHttp, [
+        "responseHeaders",
+        "extraHeaders",
+      ]);
+    } catch {
+      chrome.webRequest.onHeadersReceived.addListener(onHeadersReceivedHandler, filterAllHttp, [
+        "responseHeaders",
+      ]);
+    }
+  }
+
+  if (chrome.webRequest.onErrorOccurred) {
+    chrome.webRequest.onErrorOccurred.addListener(
+      (details) => {
+        if (details?.requestId) {
+          requestMap.delete(details.requestId);
+        }
+      },
+      filterAllHttp
+    );
+  }
+}
+
 function shouldInterceptDownload(downloadItem) {
   if (!interceptDownloadsEnabled || !downloadItem) return false;
   if (downloadItem.state && downloadItem.state !== "in_progress") return false;
@@ -357,6 +519,19 @@ function shouldInterceptDownload(downloadItem) {
   if (!url.startsWith("http://") && !url.startsWith("https://")) return false;
   if (fallbackBrowserUrls.has(url)) return false;
   return true;
+}
+
+function shouldSkipByWireMeta(downloadItem, wireMeta) {
+  const method = (wireMeta?.method || "GET").toUpperCase();
+  if (method !== "GET") {
+    return true;
+  }
+  const mime = (wireMeta?.contentType || downloadItem?.mime || "").toLowerCase();
+  const disp = (wireMeta?.contentDisposition || "").toLowerCase();
+  if ((mime.includes("text/html") || mime.includes("application/xhtml+xml")) && !disp.includes("attachment")) {
+    return true;
+  }
+  return false;
 }
 
 function cancelBrowserDownloadImmediately(downloadId) {
@@ -377,7 +552,64 @@ function cancelBrowserDownloadImmediately(downloadId) {
   }, 200);
 }
 
-async function forwardInterceptedDownload(downloadItem) {
+async function buildMergedCookieHeader(url, wireCookieHeader) {
+  const cookieMap = new Map();
+  try {
+    const cookies = await chrome.cookies.getAll({ url });
+    if (cookies && cookies.length > 0) {
+      for (const c of cookies) {
+        if (c?.name) {
+          cookieMap.set(c.name, c.value ?? "");
+        }
+      }
+    }
+  } catch (e) {
+    console.warn("[MDM Extension] Cookie collection skipped:", e);
+  }
+
+  if (wireCookieHeader) {
+    for (const part of wireCookieHeader.split(";")) {
+      const idx = part.indexOf("=");
+      if (idx > 0) {
+        const key = part.slice(0, idx).trim();
+        const val = part.slice(idx + 1).trim();
+        if (key) {
+          cookieMap.set(key, val);
+        }
+      }
+    }
+  }
+
+  if (cookieMap.size === 0) return "";
+  return Array.from(cookieMap.entries())
+    .map(([k, v]) => `${k}=${v}`)
+    .join("; ");
+}
+
+async function resolveDownloadReferrer(downloadItem, wireMeta) {
+  const direct = downloadItem?.referrer || wireMeta?.referer || null;
+  if (direct && (direct.startsWith("http://") || direct.startsWith("https://"))) {
+    return direct;
+  }
+  const tabId = typeof downloadItem?.tabId === "number" && downloadItem.tabId >= 0
+    ? downloadItem.tabId
+    : wireMeta?.tabId;
+  if (typeof tabId === "number" && tabId >= 0 && chrome.tabs?.get) {
+    try {
+      const tab = await chrome.tabs.get(tabId);
+      if (tab?.url && (tab.url.startsWith("http://") || tab.url.startsWith("https://"))) {
+        return tab.url;
+      }
+    } catch {}
+  }
+  const initiator = wireMeta?.initiator || null;
+  if (initiator && (initiator.startsWith("http://") || initiator.startsWith("https://"))) {
+    return initiator;
+  }
+  return null;
+}
+
+async function forwardInterceptedDownload(downloadItem, wireMeta = null) {
   if (handledDownloadIds.has(downloadItem.id)) return;
   handledDownloadIds.add(downloadItem.id);
   setTimeout(() => {
@@ -386,22 +618,31 @@ async function forwardInterceptedDownload(downloadItem) {
   }, 60000);
 
   const url = downloadItem.finalUrl || downloadItem.url;
+  const meta = wireMeta || findObservedDownloadMeta(downloadItem);
   if (!downloadItem.filename && !pendingNamesById.has(downloadItem.id)) {
     await new Promise((resolve) => setTimeout(resolve, 40));
   }
 
-  let cookieHeader = "";
-  try {
-    const cookies = await chrome.cookies.getAll({ url });
-    if (cookies && cookies.length > 0) {
-      cookieHeader = cookies.map((c) => `${c.name}=${c.value}`).join("; ");
-    }
-  } catch (e) {
-    console.warn("[MDM Extension] Cookie collection skipped:", e);
-  }
+  const [cookieHeader, effectiveReferrer] = await Promise.all([
+    buildMergedCookieHeader(url, meta?.cookie || null),
+    resolveDownloadReferrer(downloadItem, meta),
+  ]);
 
-  const rawName = pendingNamesById.get(downloadItem.id) || downloadItem.filename || null;
+  const rawName =
+    pendingNamesById.get(downloadItem.id) ||
+    downloadItem.filename ||
+    parseFilenameFromContentDisposition(meta?.contentDisposition) ||
+    null;
   const filename = rawName ? rawName.split(/[\/\\]/).pop() : null;
+
+  const rawSize = Number(
+    downloadItem.totalBytes && downloadItem.totalBytes > 0
+      ? downloadItem.totalBytes
+      : meta?.contentLength || 0
+  );
+  const fileSize = Number.isFinite(rawSize) && rawSize > 0 ? Math.round(rawSize) : null;
+  const rawMime = (meta?.contentType || downloadItem.mime || "").split(";")[0].trim();
+  const mimeType = rawMime || null;
 
   try {
     const response = await sendNativeMessage({
@@ -409,9 +650,11 @@ async function forwardInterceptedDownload(downloadItem) {
       url: url,
       filename: filename,
       destination_dir: null,
-      referrer: downloadItem.referrer || null,
+      referrer: effectiveReferrer,
       cookies: cookieHeader || null,
-      user_agent: navigator.userAgent,
+      user_agent: meta?.userAgent || navigator.userAgent,
+      file_size: fileSize,
+      mime_type: mimeType,
     });
 
     if (response?.type === "download_added" || response?.type === "duplicate_ignored") {
@@ -435,23 +678,19 @@ async function forwardInterceptedDownload(downloadItem) {
   }
 }
 
+// Intercept only at onDeterminingFilename (like XDM) so redirects, MIME, totalBytes, and wire headers are resolved
 if (chrome.downloads && chrome.downloads.onDeterminingFilename) {
   chrome.downloads.onDeterminingFilename.addListener((downloadItem, _suggest) => {
     if (!shouldInterceptDownload(downloadItem)) return;
+    const wireMeta = findObservedDownloadMeta(downloadItem);
+    if (shouldSkipByWireMeta(downloadItem, wireMeta)) return;
     if (downloadItem.filename) {
       pendingNamesById.set(downloadItem.id, downloadItem.filename.split(/[\/\\]/).pop());
     }
     cancelBrowserDownloadImmediately(downloadItem.id);
-    forwardInterceptedDownload(downloadItem);
+    forwardInterceptedDownload(downloadItem, wireMeta);
   });
 }
-
-// Download Interception
-chrome.downloads.onCreated.addListener((downloadItem) => {
-  if (!shouldInterceptDownload(downloadItem)) return;
-  cancelBrowserDownloadImmediately(downloadItem.id);
-  forwardInterceptedDownload(downloadItem);
-});
 
 // Listen for messages from popup.js and content.js
 chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {

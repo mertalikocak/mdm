@@ -104,6 +104,7 @@ export const App: React.FC = () => {
     referrer?: string;
     userAgent?: string;
     error?: string;
+    fileSize?: number;
   } | null>(() => {
     if (shotParams.shot === 'confirm-video') {
       return {
@@ -210,6 +211,7 @@ export const App: React.FC = () => {
       referrer: payload.referrer || undefined,
       userAgent: payload.user_agent || undefined,
       error: payload.error || undefined,
+      fileSize: typeof payload.file_size === 'number' && payload.file_size > 0 ? payload.file_size : undefined,
     });
     setIsAddModalOpen(true);
     setIsCompactDialogMode(true);
@@ -783,6 +785,7 @@ export const App: React.FC = () => {
             initialReferrer={pendingDownload?.referrer}
             initialUserAgent={pendingDownload?.userAgent}
             initialError={pendingDownload?.error}
+            initialFileSize={pendingDownload?.fileSize}
           />
         </div>
       );
@@ -906,6 +909,7 @@ export const App: React.FC = () => {
         initialCookies={pendingDownload?.cookies}
         initialReferrer={pendingDownload?.referrer}
         initialUserAgent={pendingDownload?.userAgent}
+        initialFileSize={pendingDownload?.fileSize}
       />
 
       <SettingsModal
