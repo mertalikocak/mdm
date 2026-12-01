@@ -1,7 +1,7 @@
 {
-  "version": "0.1.0",
-  "notes": "Mak Download Manager v0.1.0: XDM mimarisi entegrasyonu (webRequest gerçek ağ başlıkları, Cookie/Referer/User-Agent taşıma, sadece onDeterminingFilename yakalaması, 3 KB HTML hata sayfası koruması ve çoklu parça 403/429/503 tek akış geri dönüşü), soğuk başlatmada yakalama koruması, Windows Başlangıcı ve otomatik güncelleyici.",
-  "setup_url": "https://github.com/mertalikocak/mdm/releases/latest/download/Mak.Download.Manager_0.1.0_x64-setup.exe",
-  "sha256": "255cf8f30868a19f3f59d153f96433acfdd92ab0c5ce3dea4decdfd197e206e4",
-  "published_at": "2026-11-23T08:03:00Z"
+  "version": "1.1.0",
+  "notes": "Mak Download Manager v1.1.0: XDM mimarisi entegrasyonu (webRequest gerçek ağ başlıkları, Gofile 3 KB HTML koruması ve çoklu parça tek-akış fallback), HTTP 429/503 uyarlanabilir bağlantı kısma + Retry-After bekleme ve kayıpsız devam, arşiv/ikili dosyaların yt-dlp video moduna düşmesini engelleyen katı alan adı/MIME/uzantı ayrımı, dosya türüne göre otomatik kategori algılama ve kategori bazlı kayıt klasörü hatırlama, indirme tamamlandığında tüm pencerelerin önüne çıkan Win32 HWND_TOPMOST tamamlanma penceresi, soğuk başlatmada yakalama koruması ve Windows Başlangıcı.",
+  "setup_url": "https://github.com/mertalikocak/mdm/releases/latest/download/Mak.Download.Manager_1.1.0_x64-setup.exe",
+  "sha256": "5eeee0f34177743df69cca32e19ca8e3eb83d1448eb6ed2829b523f7ca3870ea",
+  "published_at": "2026-12-01T15:40:00Z"
 }

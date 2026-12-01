@@ -75,7 +75,7 @@ export const Sidebar: React.FC<Props> = ({
             Mak Download Manager
           </div>
           <div className="text-[10px] text-slate-500 dark:text-slate-400 leading-tight">
-            Sürüm 0.1
+            Sürüm 1.1
           </div>
         </div>
       </div>

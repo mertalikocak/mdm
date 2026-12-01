@@ -66,6 +66,8 @@ pub struct AppSettings {
     pub theme: String,
     #[serde(default)]
     pub launch_on_startup: bool,
+    #[serde(default)]
+    pub category_paths: std::collections::HashMap<String, String>,
 }
 
 impl Default for AppSettings {
@@ -78,6 +80,7 @@ impl Default for AppSettings {
             global_speed_limit_bytes: None,
             theme: "dark".to_string(),
             launch_on_startup: false,
+            category_paths: std::collections::HashMap::new(),
         }
     }
 }

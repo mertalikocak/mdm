@@ -1,6 +1,6 @@
 [package]
 name = "mdm"
-version = "0.1.0"
+version = "1.1.0"
 description = "Mak Download Manager - High Performance Download Engine"
 authors = ["Mert Ali"]
 edition = "2021"

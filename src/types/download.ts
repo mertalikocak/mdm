@@ -54,6 +54,7 @@ export interface AppSettings {
   global_speed_limit_bytes: number | null;
   theme: 'dark' | 'light';
   launch_on_startup?: boolean;
+  category_paths?: Record<string, string>;
 }
 
 export type FilterCategory =

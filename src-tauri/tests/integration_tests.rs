@@ -1967,3 +1967,261 @@ async fn test_manager_multi_segment_403_falls_back_to_single_stream() {
     let _ = std::fs::remove_dir_all(&temp_root);
 }
 
+#[tokio::test]
+async fn test_video_manager_rejects_archive_urls_before_ytdlp() {
+    let temp_root = std::env::temp_dir().join(format!("mdm_vm_zip_{}", uuid::Uuid::new_v4()));
+    let bin_dir = temp_root.join("bin");
+    std::fs::create_dir_all(&bin_dir).unwrap();
+    let db_path = temp_root.join("vm_zip.db");
+    let db = Arc::new(Database::new(db_path).unwrap());
+
+    let dummy_ytdlp = bin_dir.join("yt-dlp.exe");
+    std::fs::write(&dummy_ytdlp, b"stub").unwrap();
+
+    let vm = mdm_lib::video::VideoManager::new(db, bin_dir.clone());
+
+    let res = vm
+        .analyze_video_with_headers(
+            "https://www.dropbox.com/scl/fi/abc123/project-backup.zip?rlkey=xyz&dl=1",
+            None,
+            None,
+            None,
+            None,
+        )
+        .await;
+    assert_eq!(
+        res.unwrap_err(),
+        "Bu bağlantı bir video değil, normal dosya bağlantısıdır."
+    );
+
+    let _ = std::fs::remove_dir_all(&temp_root);
+}
+
+#[tokio::test]
+async fn test_manager_multi_segment_429_throttles_and_resumes_without_data_loss() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let payload: Vec<u8> = (0u8..=255).cycle().take(65536).collect();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+
+    let server_payload = Arc::new(payload.clone());
+    let active_range_conns = Arc::new(AtomicUsize::new(0));
+    let total_range_reqs = Arc::new(AtomicUsize::new(0));
+
+    tokio::spawn(async move {
+        while let Ok((mut socket, _)) = listener.accept().await {
+            let data = Arc::clone(&server_payload);
+            let active = Arc::clone(&active_range_conns);
+            let req_counter = Arc::clone(&total_range_reqs);
+            tokio::spawn(async move {
+                let mut req_buf = vec![0u8; 2048];
+                let n = socket.read(&mut req_buf).await.unwrap_or(0);
+                let req_str = String::from_utf8_lossy(&req_buf[..n]).to_ascii_lowercase();
+
+                if req_str.contains("range: bytes=0-0\r\n") {
+                    let resp = format!(
+                        "HTTP/1.1 206 Partial Content\r\nContent-Type: application/octet-stream\r\nContent-Range: bytes 0-0/{}\r\nContent-Length: 1\r\n\r\n",
+                        data.len()
+                    );
+                    let _ = socket.write_all(resp.as_bytes()).await;
+                    let _ = socket.write_all(&data[0..1]).await;
+                    return;
+                }
+
+                if let Some(range_line) = req_str.lines().find(|l| l.starts_with("range: bytes=")) {
+                    let range_spec = range_line.trim_start_matches("range: bytes=").trim();
+                    let parts: Vec<&str> = range_spec.split('-').collect();
+                    let start: usize = parts.first().and_then(|s| s.parse().ok()).unwrap_or(0);
+                    let end: usize = parts
+                        .get(1)
+                        .and_then(|s| s.parse().ok())
+                        .unwrap_or(data.len() - 1)
+                        .min(data.len() - 1);
+
+                    let req_idx = req_counter.fetch_add(1, Ordering::SeqCst);
+                    let cur_active = active.fetch_add(1, Ordering::SeqCst) + 1;
+
+                    // Simulate Gofile rate-limiting (>2 concurrent OR periodic 429)
+                    if cur_active > 2 || req_idx == 2 || req_idx == 5 {
+                        active.fetch_sub(1, Ordering::SeqCst);
+                        let resp = "HTTP/1.1 429 Too Many Requests\r\nRetry-After: 1\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+                        let _ = socket.write_all(resp.as_bytes()).await;
+                        return;
+                    }
+
+                    let slice = &data[start..=end];
+                    let send_len = if slice.len() > 2048 && req_idx % 3 == 0 {
+                        // Simulate mid-stream cut after partial progress
+                        slice.len() / 2
+                    } else {
+                        slice.len()
+                    };
+
+                    let resp = format!(
+                        "HTTP/1.1 206 Partial Content\r\nContent-Type: application/octet-stream\r\nContent-Range: bytes {}-{}/{}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        start, end, data.len(), slice.len()
+                    );
+                    let _ = socket.write_all(resp.as_bytes()).await;
+                    let _ = socket.write_all(&slice[..send_len]).await;
+                    tokio::time::sleep(tokio::time::Duration::from_millis(60)).await;
+                    active.fetch_sub(1, Ordering::SeqCst);
+                }
+            });
+        }
+    });
+
+    let temp_root = std::env::temp_dir().join(format!("mdm_429_multi_{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&temp_root).unwrap();
+    let db = Arc::new(Database::new(temp_root.join("test.db")).unwrap());
+    let engine = Arc::new(DownloadManager::new(Arc::clone(&db), 2));
+
+    let url = format!("http://{}/gofile_sample.bin", addr);
+    let task = engine
+        .add_task_with_options(
+            &url,
+            Some("gofile_sample.bin".to_string()),
+            &temp_root.to_string_lossy(),
+            4,
+            true,
+            None,
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+
+    engine.process_queue().await;
+
+    let mut completed = false;
+    for _ in 0..80 {
+        tokio::time::sleep(tokio::time::Duration::from_millis(250)).await;
+        let tasks = db.list_tasks().unwrap();
+        if let Some(t) = tasks.iter().find(|t| t.id == task.id) {
+            if t.status == DownloadStatus::Completed {
+                completed = true;
+                break;
+            }
+            if t.status == DownloadStatus::Failed {
+                panic!("Multi-segment task unexpectedly failed on 429: {:?}", t.error_message);
+            }
+        }
+    }
+
+    assert!(completed, "Task should adaptively throttle on 429 and complete!");
+    let final_bytes = std::fs::read(&task.destination_path).unwrap();
+    assert_eq!(final_bytes, payload);
+
+    let _ = std::fs::remove_dir_all(&temp_root);
+}
+
+#[tokio::test]
+async fn test_manager_single_stream_429_and_early_eof_auto_resumes() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let payload: Vec<u8> = (0u8..=255).cycle().take(16384).collect();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+
+    let server_payload = Arc::new(payload.clone());
+    let attempt_counter = Arc::new(AtomicUsize::new(0));
+
+    tokio::spawn(async move {
+        while let Ok((mut socket, _)) = listener.accept().await {
+            let data = Arc::clone(&server_payload);
+            let attempts = Arc::clone(&attempt_counter);
+            tokio::spawn(async move {
+                let mut req_buf = vec![0u8; 2048];
+                let n = socket.read(&mut req_buf).await.unwrap_or(0);
+                let req_str = String::from_utf8_lossy(&req_buf[..n]).to_ascii_lowercase();
+
+                if req_str.contains("range: bytes=0-0\r\n") {
+                    let resp = format!(
+                        "HTTP/1.1 206 Partial Content\r\nContent-Type: application/octet-stream\r\nContent-Range: bytes 0-0/{}\r\nContent-Length: 1\r\n\r\n",
+                        data.len()
+                    );
+                    let _ = socket.write_all(resp.as_bytes()).await;
+                    let _ = socket.write_all(&data[0..1]).await;
+                    return;
+                }
+
+                let call_idx = attempts.fetch_add(1, Ordering::SeqCst);
+                let start = req_str
+                    .lines()
+                    .find(|l| l.starts_with("range: bytes="))
+                    .and_then(|l| l.trim_start_matches("range: bytes=").trim().split('-').next())
+                    .and_then(|s| s.parse::<usize>().ok())
+                    .unwrap_or(0);
+
+                if call_idx == 1 {
+                    let resp = "HTTP/1.1 429 Too Many Requests\r\nRetry-After: 1\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+                    let _ = socket.write_all(resp.as_bytes()).await;
+                    return;
+                }
+
+                let rem = &data[start..];
+                if call_idx == 0 {
+                    // Send full Content-Length header, then close cleanly halfway to verify EOF guard + resume
+                    let half = rem.len() / 2;
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        rem.len()
+                    );
+                    let _ = socket.write_all(resp.as_bytes()).await;
+                    let _ = socket.write_all(&rem[..half]).await;
+                } else {
+                    let resp = format!(
+                        "HTTP/1.1 206 Partial Content\r\nContent-Type: application/octet-stream\r\nContent-Range: bytes {}-{}/{}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        start, data.len() - 1, data.len(), rem.len()
+                    );
+                    let _ = socket.write_all(resp.as_bytes()).await;
+                    let _ = socket.write_all(rem).await;
+                }
+            });
+        }
+    });
+
+    let temp_root = std::env::temp_dir().join(format!("mdm_429_single_{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&temp_root).unwrap();
+    let db = Arc::new(Database::new(temp_root.join("test.db")).unwrap());
+    let engine = Arc::new(DownloadManager::new(Arc::clone(&db), 2));
+
+    let url = format!("http://{}/single_resume.bin", addr);
+    let task = engine
+        .add_task_with_options(
+            &url,
+            Some("single_resume.bin".to_string()),
+            &temp_root.to_string_lossy(),
+            1,
+            true,
+            None,
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+
+    engine.process_queue().await;
+
+    let mut completed = false;
+    for _ in 0..40 {
+        tokio::time::sleep(tokio::time::Duration::from_millis(250)).await;
+        let tasks = db.list_tasks().unwrap();
+        if let Some(t) = tasks.iter().find(|t| t.id == task.id) {
+            if t.status == DownloadStatus::Completed {
+                completed = true;
+                break;
+            }
+            if t.status == DownloadStatus::Failed {
+                panic!("Single stream unexpectedly failed: {:?}", t.error_message);
+            }
+        }
+    }
+
+    assert!(completed, "Single stream should recover from EOF and 429 cleanly!");
+    let final_bytes = std::fs::read(&task.destination_path).unwrap();
+    assert_eq!(final_bytes, payload);
+
+    let _ = std::fs::remove_dir_all(&temp_root);
+}
+

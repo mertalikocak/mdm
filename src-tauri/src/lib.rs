@@ -192,6 +192,7 @@ pub fn run() {
             get_tool_status,
             install_or_update_ytdlp,
             check_pending_confirm,
+            bring_window_to_front,
             close_compact_dialog,
             check_app_update,
             install_app_update

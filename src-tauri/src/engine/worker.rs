@@ -2,7 +2,8 @@ use crate::engine::probe::{has_explicit_html_extension, is_html_content_type};
 use crate::engine::task::SegmentProgress;
 use futures_util::StreamExt;
 use reqwest::header::{
-    CONTENT_DISPOSITION, CONTENT_RANGE, CONTENT_TYPE, COOKIE, RANGE, REFERER, USER_AGENT,
+    CONTENT_DISPOSITION, CONTENT_RANGE, CONTENT_TYPE, COOKIE, RANGE, REFERER, RETRY_AFTER,
+    USER_AGENT,
 };
 use reqwest::Client;
 use sha2::{Digest, Sha256};
@@ -89,6 +90,11 @@ pub enum WorkerError {
     Cancelled,
     #[error("Unexpected server status: {0}")]
     HttpStatus(u16),
+    #[error("Sunucu hız/bağlantı sınırı uyguladı (HTTP {status})")]
+    RateLimited {
+        status: u16,
+        retry_after_secs: Option<u64>,
+    },
     #[error("Sunucu dosya yerine HTML sayfası döndürdü ({0}). Oturum veya çerez süresi dolmuş olabilir.")]
     HtmlResponseInsteadOfFile(String),
     #[error("Server ignored HTTP Range request and returned HTTP {0}")]
@@ -109,7 +115,7 @@ pub type MergeProgressCallback = Box<dyn Fn(f64) + Send + Sync>;
 
 pub struct DownloadWorker;
 
-async fn wait_for_cancel(rx: &mut watch::Receiver<bool>) {
+pub async fn wait_for_cancel(rx: &mut watch::Receiver<bool>) {
     if *rx.borrow() {
         return;
     }
@@ -119,6 +125,18 @@ async fn wait_for_cancel(rx: &mut watch::Receiver<bool>) {
         }
     }
     std::future::pending::<()>().await;
+}
+
+fn parse_retry_after_secs(headers: &reqwest::header::HeaderMap) -> Option<u64> {
+    let val = headers.get(RETRY_AFTER)?.to_str().ok()?.trim();
+    if let Ok(secs) = val.parse::<u64>() {
+        return Some(secs.clamp(1, 120));
+    }
+    if let Ok(dt) = chrono::DateTime::parse_from_rfc2822(val) {
+        let diff = (dt.with_timezone(&chrono::Utc) - chrono::Utc::now()).num_seconds();
+        return Some(diff.clamp(1, 120) as u64);
+    }
+    None
 }
 
 impl DownloadWorker {
@@ -212,6 +230,12 @@ impl DownloadWorker {
             res = req.send() => res?,
         };
         let status = resp.status();
+        if status.as_u16() == 429 || status.as_u16() == 503 {
+            return Err(WorkerError::RateLimited {
+                status: status.as_u16(),
+                retry_after_secs: parse_retry_after_secs(resp.headers()),
+            });
+        }
         if !status.is_success() && status.as_u16() != 206 {
             return Err(WorkerError::HttpStatus(status.as_u16()));
         }
@@ -231,12 +255,14 @@ impl DownloadWorker {
             }
         }
 
+        let expected_session_bytes = resp.content_length();
+
         if supports_range && existing_len > 0 {
             if status.as_u16() != 206 {
                 // Server did not honor range resume: restart from scratch
                 drop(file);
                 downloaded_counter.store(0, Ordering::SeqCst);
-                if let Some(len) = resp.content_length() {
+                if let Some(len) = expected_session_bytes {
                     if len > 0 {
                         total_counter.store(len, Ordering::SeqCst);
                     }
@@ -247,7 +273,17 @@ impl DownloadWorker {
                     .truncate(true)
                     .open(&temp_path)
                     .await?;
-                return Self::stream_to_file(resp, &mut f, downloaded_counter, rate_limiter, cancel_rx, &temp_path, dest_path).await;
+                return Self::stream_to_file(
+                    resp,
+                    &mut f,
+                    downloaded_counter,
+                    rate_limiter,
+                    cancel_rx,
+                    &temp_path,
+                    dest_path,
+                    expected_session_bytes,
+                )
+                .await;
             } else {
                 // 206 Partial Content resume: discover full total from Content-Range or existing_len + content_length
                 let parsed_total = resp
@@ -259,17 +295,27 @@ impl DownloadWorker {
                     if tot > 0 {
                         total_counter.store(tot, Ordering::SeqCst);
                     }
-                } else if let Some(rem) = resp.content_length() {
+                } else if let Some(rem) = expected_session_bytes {
                     total_counter.store(existing_len + rem, Ordering::SeqCst);
                 }
             }
-        } else if let Some(len) = resp.content_length() {
+        } else if let Some(len) = expected_session_bytes {
             if len > 0 {
                 total_counter.store(len, Ordering::SeqCst);
             }
         }
 
-        Self::stream_to_file(resp, &mut file, downloaded_counter, rate_limiter, cancel_rx, &temp_path, dest_path).await
+        Self::stream_to_file(
+            resp,
+            &mut file,
+            downloaded_counter,
+            rate_limiter,
+            cancel_rx,
+            &temp_path,
+            dest_path,
+            expected_session_bytes,
+        )
+        .await
     }
 
     async fn stream_to_file(
@@ -280,9 +326,11 @@ impl DownloadWorker {
         mut cancel_rx: watch::Receiver<bool>,
         temp_path: &str,
         dest_path: &str,
+        expected_session_bytes: Option<u64>,
     ) -> Result<(), WorkerError> {
         let mut writer = BufWriter::with_capacity(64 * 1024, file);
         let mut stream = resp.bytes_stream();
+        let mut session_bytes_read = 0u64;
 
         loop {
             let next_item = tokio::select! {
@@ -313,10 +361,22 @@ impl DownloadWorker {
                 limiter.acquire(chunk.len()).await;
             }
             writer.write_all(&chunk).await?;
+            session_bytes_read += chunk.len() as u64;
             downloaded_counter.fetch_add(chunk.len() as u64, Ordering::Relaxed);
         }
 
         writer.flush().await?;
+
+        if let Some(expected) = expected_session_bytes {
+            if session_bytes_read < expected {
+                return Err(WorkerError::IncompleteSegment {
+                    index: 0,
+                    expected,
+                    received: session_bytes_read,
+                });
+            }
+        }
+
         Self::safe_swap_file(Path::new(temp_path), Path::new(dest_path)).await?;
         Ok(())
     }
@@ -380,6 +440,13 @@ impl DownloadWorker {
         // If server returns 200 OK, it ignored the range header and is sending the entire file from 0!
         if status.as_u16() == 200 {
             return Err(WorkerError::RangeIgnoredByServer(200));
+        }
+
+        if status.as_u16() == 429 || status.as_u16() == 503 {
+            return Err(WorkerError::RateLimited {
+                status: status.as_u16(),
+                retry_after_secs: parse_retry_after_secs(resp.headers()),
+            });
         }
 
         if status.as_u16() != 206 {

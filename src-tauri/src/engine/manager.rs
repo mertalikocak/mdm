@@ -7,10 +7,10 @@ use chrono::Utc;
 use reqwest::Client;
 use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-use tokio::sync::{watch, RwLock};
+use tokio::sync::{watch, Notify, RwLock};
 
 pub fn cleanup_task_temp_files(dest_path: &str) {
     for suffix in [".mdmpart", ".mdmmerge", ".mdmbak", ".part"] {
@@ -42,6 +42,228 @@ struct ActiveTask {
     cancel_tx: watch::Sender<bool>,
     done_rx: watch::Receiver<bool>,
     downloaded_counter: Arc<AtomicU64>,
+}
+
+struct AdaptiveThrottle {
+    start: Instant,
+    max_parallel: AtomicUsize,
+    active: AtomicUsize,
+    cooldown_until_ms: AtomicU64,
+    rate_limit_hits: AtomicU32,
+    notify: Notify,
+}
+
+struct ThrottlePermit {
+    throttle: Arc<AdaptiveThrottle>,
+}
+
+impl Drop for ThrottlePermit {
+    fn drop(&mut self) {
+        self.throttle.active.fetch_sub(1, Ordering::SeqCst);
+        self.throttle.notify.notify_waiters();
+    }
+}
+
+impl AdaptiveThrottle {
+    fn new(initial_parallel: usize) -> Arc<Self> {
+        Arc::new(Self {
+            start: Instant::now(),
+            max_parallel: AtomicUsize::new(initial_parallel.max(1)),
+            active: AtomicUsize::new(0),
+            cooldown_until_ms: AtomicU64::new(0),
+            rate_limit_hits: AtomicU32::new(0),
+            notify: Notify::new(),
+        })
+    }
+
+    async fn acquire(
+        self: &Arc<Self>,
+        cancel_rx: &mut watch::Receiver<bool>,
+        jitter_ms: u64,
+    ) -> Result<ThrottlePermit, WorkerError> {
+        loop {
+            if *cancel_rx.borrow() {
+                return Err(WorkerError::Cancelled);
+            }
+
+            let now_ms = self.start.elapsed().as_millis() as u64;
+            let cooldown = self.cooldown_until_ms.load(Ordering::SeqCst);
+            let target_ms = if cooldown > 0 {
+                cooldown.saturating_add(jitter_ms)
+            } else {
+                0
+            };
+
+            if now_ms < target_ms {
+                let sleep_dur = Duration::from_millis(target_ms - now_ms);
+                tokio::select! {
+                    biased;
+                    _ = crate::engine::worker::wait_for_cancel(cancel_rx) => return Err(WorkerError::Cancelled),
+                    _ = tokio::time::sleep(sleep_dur) => {}
+                }
+                continue;
+            }
+
+            let notified = self.notify.notified();
+            let limit = self.max_parallel.load(Ordering::SeqCst).max(1);
+            let cur = self.active.load(Ordering::SeqCst);
+            if cur < limit {
+                if self
+                    .active
+                    .compare_exchange(cur, cur + 1, Ordering::SeqCst, Ordering::SeqCst)
+                    .is_ok()
+                {
+                    return Ok(ThrottlePermit {
+                        throttle: Arc::clone(self),
+                    });
+                }
+                continue;
+            }
+
+            tokio::select! {
+                biased;
+                _ = crate::engine::worker::wait_for_cancel(cancel_rx) => return Err(WorkerError::Cancelled),
+                _ = notified => {}
+            }
+        }
+    }
+
+    fn on_rate_limit(&self, retry_after_secs: Option<u64>, allow_shrink: bool) -> Duration {
+        if allow_shrink {
+            let _ = self
+                .max_parallel
+                .try_update(Ordering::SeqCst, Ordering::SeqCst, |cur| {
+                    if cur > 1 {
+                        Some((cur / 2).max(1))
+                    } else {
+                        None
+                    }
+                });
+        }
+        let hits = self.rate_limit_hits.fetch_add(1, Ordering::SeqCst) + 1;
+        let wait_secs = match retry_after_secs {
+            Some(s) => s.clamp(1, 120),
+            None => match hits {
+                1 => 5,
+                2 => 10,
+                3 => 15,
+                4 => 25,
+                5 => 40,
+                _ => 60,
+            },
+        };
+        let wait = Duration::from_secs(wait_secs);
+        let until_ms = self.start.elapsed().as_millis() as u64 + wait.as_millis() as u64;
+        self.cooldown_until_ms.fetch_max(until_ms, Ordering::SeqCst);
+        wait
+    }
+
+    fn on_progress(&self) {
+        self.rate_limit_hits.store(0, Ordering::SeqCst);
+    }
+}
+
+async fn sleep_or_cancel(
+    cancel_rx: &mut watch::Receiver<bool>,
+    duration: Duration,
+) -> Result<(), WorkerError> {
+    if *cancel_rx.borrow() {
+        return Err(WorkerError::Cancelled);
+    }
+    if duration.is_zero() {
+        return Ok(());
+    }
+    tokio::select! {
+        biased;
+        _ = crate::engine::worker::wait_for_cancel(cancel_rx) => Err(WorkerError::Cancelled),
+        _ = tokio::time::sleep(duration) => Ok(()),
+    }
+}
+
+async fn download_single_with_retries(
+    client: &Client,
+    url: &str,
+    dest_path: &str,
+    supports_range: bool,
+    downloaded_counter: Arc<AtomicU64>,
+    total_bytes_atomic: Arc<AtomicU64>,
+    rate_limiter: Option<RateLimiter>,
+    mut cancel_rx: watch::Receiver<bool>,
+    cookies: Option<&str>,
+    referrer: Option<&str>,
+    user_agent: Option<&str>,
+) -> Result<(), WorkerError> {
+    let mut attempt = 0u32;
+    let max_retries = 10u32;
+    let temp_path = format!("{}.mdmpart", dest_path);
+
+    loop {
+        let before_len = tokio::fs::metadata(&temp_path)
+            .await
+            .map(|m| m.len())
+            .unwrap_or(0);
+
+        let res = DownloadWorker::download_single(
+            client,
+            url,
+            dest_path,
+            supports_range,
+            Arc::clone(&downloaded_counter),
+            Arc::clone(&total_bytes_atomic),
+            rate_limiter.clone(),
+            cancel_rx.clone(),
+            cookies,
+            referrer,
+            user_agent,
+        )
+        .await;
+
+        match res {
+            Ok(()) => return Ok(()),
+            Err(e) => {
+                let after_len = tokio::fs::metadata(&temp_path)
+                    .await
+                    .map(|m| m.len())
+                    .unwrap_or(0);
+                if after_len > before_len {
+                    attempt = 0;
+                }
+
+                let (is_retryable, backoff) = match &e {
+                    WorkerError::RateLimited {
+                        retry_after_secs, ..
+                    } => {
+                        let secs = retry_after_secs.unwrap_or_else(|| match attempt {
+                            0 => 5,
+                            1 => 10,
+                            2 => 20,
+                            3 => 35,
+                            _ => 60,
+                        });
+                        (true, Duration::from_secs(secs.clamp(1, 120)))
+                    }
+                    WorkerError::Network(_)
+                    | WorkerError::IncompleteSegment { .. }
+                    | WorkerError::Io(_) => {
+                        let ms = 800 * (attempt as u64 + 1).min(8);
+                        (true, Duration::from_millis(ms))
+                    }
+                    WorkerError::HttpStatus(code) if matches!(*code, 408 | 500 | 502 | 504) => {
+                        let ms = 1000 * (attempt as u64 + 1).min(8);
+                        (true, Duration::from_millis(ms))
+                    }
+                    _ => (false, Duration::ZERO),
+                };
+
+                if *cancel_rx.borrow() || !is_retryable || attempt >= max_retries {
+                    return Err(e);
+                }
+
+                attempt += 1;
+                sleep_or_cancel(&mut cancel_rx, backoff).await?;
+            }
+        }
+    }
 }
 
 pub struct DownloadManager {
@@ -157,6 +379,7 @@ impl DownloadManager {
             _ => probe.filename,
         };
 
+        let _ = std::fs::create_dir_all(destination_dir);
         let final_dest = get_collision_free_path(destination_dir, &filename);
         let planned_segments = plan_segments(probe.total_bytes, segments_count, probe.supports_range);
 
@@ -625,6 +848,7 @@ impl DownloadManager {
                     }
                 });
 
+                let throttle = AdaptiveThrottle::new(task.segments.len());
                 let mut seg_tasks = Vec::new();
 
                 for (idx, seg) in task.segments.iter().enumerate() {
@@ -633,7 +857,7 @@ impl DownloadManager {
                     let u = url.clone();
                     let cnt = Arc::clone(&downloaded_counter);
                     let seg_cnt = Arc::clone(&seg_counters[idx]);
-                    let rx = worker_cancel_rx.clone();
+                    let mut rx = worker_cancel_rx.clone();
                     let s_start = seg.start_byte;
                     let s_end = seg.end_byte;
                     let seg_index = seg.index;
@@ -642,14 +866,25 @@ impl DownloadManager {
                     let c_ck = cookies.clone();
                     let c_rf = referrer.clone();
                     let c_ua = user_agent.clone();
+                    let thr = Arc::clone(&throttle);
 
                     seg_tasks.push(tokio::spawn(async move {
+                        if seg_index > 0 {
+                            sleep_or_cancel(&mut rx, Duration::from_millis((seg_index as u64) * 150))
+                                .await?;
+                        }
+
                         let mut attempt = 0u32;
                         let max_retries = 5u32;
+                        let max_rate_limit_retries = 12u32;
                         let seg_expected = s_end.saturating_sub(s_start) + 1;
                         let mut cur_down = s_down;
+                        let jitter_ms = ((seg_index as u64) % 8) * 300;
 
                         loop {
+                            let prev_disk = cur_down;
+                            let permit = thr.acquire(&mut rx, jitter_ms).await?;
+
                             let res = DownloadWorker::download_segment(
                                 &c,
                                 &u,
@@ -668,49 +903,14 @@ impl DownloadManager {
                             )
                             .await;
 
+                            drop(permit);
+
                             match res {
-                                Ok(()) => return Ok(()),
+                                Ok(()) => {
+                                    thr.on_progress();
+                                    return Ok(());
+                                }
                                 Err(e) => {
-                                    let is_conn_limit = matches!(
-                                        e,
-                                        WorkerError::HttpStatus(403 | 429 | 503)
-                                    );
-                                    let is_retryable = match &e {
-                                        WorkerError::Network(_)
-                                        | WorkerError::IncompleteSegment { .. }
-                                        | WorkerError::Io(_) => true,
-                                        WorkerError::HttpStatus(code) => {
-                                            matches!(*code, 408 | 429 | 500 | 502 | 503 | 504)
-                                                || (*code == 403 && seg_index > 0)
-                                        }
-                                        _ => false,
-                                    };
-
-                                    let seg_retry_cap = if is_conn_limit { 2 } else { max_retries };
-                                    if *rx.borrow() || !is_retryable || attempt >= seg_retry_cap {
-                                        return Err(e);
-                                    }
-
-                                    attempt += 1;
-                                    let base_delay = if is_conn_limit { 1100 } else { 600 };
-                                    let backoff = Duration::from_millis(base_delay * attempt as u64);
-                                    let mut sleep_rx = rx.clone();
-                                    tokio::select! {
-                                        biased;
-                                        _ = async {
-                                            while sleep_rx.changed().await.is_ok() {
-                                                if *sleep_rx.borrow() {
-                                                    break;
-                                                }
-                                            }
-                                        } => return Err(WorkerError::Cancelled),
-                                        _ = tokio::time::sleep(backoff) => {}
-                                    }
-                                    if *rx.borrow() {
-                                        return Err(WorkerError::Cancelled);
-                                    }
-
-                                    // Reconcile disk part size and counters before resuming
                                     let disk_len = tokio::fs::metadata(&part_file)
                                         .await
                                         .map(|m| m.len().min(seg_expected))
@@ -722,6 +922,45 @@ impl DownloadManager {
                                         cnt.fetch_add(disk_len - prev_seg, Ordering::SeqCst);
                                     }
                                     cur_down = disk_len;
+
+                                    if disk_len > prev_disk {
+                                        attempt = 0;
+                                        thr.on_progress();
+                                    }
+
+                                    let (is_retryable, retry_limit, backoff) = match &e {
+                                        WorkerError::RateLimited {
+                                            retry_after_secs, ..
+                                        } => {
+                                            let wait = thr.on_rate_limit(*retry_after_secs, true);
+                                            (true, max_rate_limit_retries, wait)
+                                        }
+                                        WorkerError::HttpStatus(403) if seg_index > 0 => {
+                                            let _ = thr.on_rate_limit(None, true);
+                                            let wait = Duration::from_millis(1100 * (attempt as u64 + 1));
+                                            (true, 2, wait)
+                                        }
+                                        WorkerError::Network(_)
+                                        | WorkerError::IncompleteSegment { .. }
+                                        | WorkerError::Io(_) => {
+                                            let wait = Duration::from_millis(600 * (attempt as u64 + 1));
+                                            (true, max_retries, wait)
+                                        }
+                                        WorkerError::HttpStatus(code)
+                                            if matches!(*code, 408 | 500 | 502 | 504) =>
+                                        {
+                                            let wait = Duration::from_millis(800 * (attempt as u64 + 1));
+                                            (true, max_retries, wait)
+                                        }
+                                        _ => (false, 0, Duration::ZERO),
+                                    };
+
+                                    if *rx.borrow() || !is_retryable || attempt >= retry_limit {
+                                        return Err(e);
+                                    }
+
+                                    attempt += 1;
+                                    sleep_or_cancel(&mut rx, backoff).await?;
                                 }
                             }
                         }
@@ -730,16 +969,23 @@ impl DownloadManager {
 
                 let mut segment_error = None;
                 let mut fallback_to_single = false;
+                let mut fallback_supports_range = task.supports_range;
                 let mut task_iter = seg_tasks.into_iter();
                 while let Some(handle) = task_iter.next() {
                     match handle.await {
                         Ok(Ok(())) => {}
                         Ok(Err(e)) => {
-                            if matches!(
-                                e,
-                                WorkerError::RangeIgnoredByServer(_)
-                                    | WorkerError::HttpStatus(403 | 416 | 429 | 503)
-                            ) {
+                            let bytes_so_far = downloaded_counter.load(Ordering::Relaxed);
+                            if matches!(e, WorkerError::RangeIgnoredByServer(_)) {
+                                fallback_to_single = true;
+                                fallback_supports_range = false;
+                            } else if bytes_so_far == 0
+                                && matches!(
+                                    e,
+                                    WorkerError::HttpStatus(403 | 416)
+                                        | WorkerError::RateLimited { .. }
+                                )
+                            {
                                 fallback_to_single = true;
                             }
                             segment_error = Some(e.to_string());
@@ -762,18 +1008,18 @@ impl DownloadManager {
                 fwd_handle.abort();
 
                 if fallback_to_single && !*cancel_rx.borrow() {
-                    // Server ignored Range header or rejected concurrent CDN connections: clean up and fall back to single stream
+                    // Server ignored Range header or rejected concurrent CDN connections before transferring bytes: clean up and fall back to single stream
                     fell_back_to_single = true;
                     is_multi_flag.store(false, Ordering::Relaxed);
                     cleanup_task_temp_files(&dest_path);
                     downloaded_counter.store(0, Ordering::SeqCst);
                     tokio::time::sleep(Duration::from_millis(250)).await;
 
-                    DownloadWorker::download_single(
+                    download_single_with_retries(
                         &client,
                         &url,
                         &dest_path,
-                        false,
+                        fallback_supports_range,
                         Arc::clone(&downloaded_counter),
                         Arc::clone(&total_bytes_atomic),
                         rate_limiter.clone(),
@@ -832,7 +1078,7 @@ impl DownloadManager {
                     .map_err(|e| e.to_string())
                 }
             } else {
-                DownloadWorker::download_single(
+                download_single_with_retries(
                     &client,
                     &url,
                     &dest_path,

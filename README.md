@@ -34,7 +34,7 @@
 ## Kurulum (Windows)
 
 ### 1. Masaüstü Uygulamasını Kurma
-1. [GitHub Releases](https://github.com/mertalikocak/mdm/releases/latest) sayfasından `Mak Download Manager_0.1.0_x64-setup.exe` dosyasını indirin.
+1. [GitHub Releases](https://github.com/mertalikocak/mdm/releases/latest) sayfasından `Mak Download Manager_1.1.0_x64-setup.exe` dosyasını indirin.
 2. Kurulum sihirbazını çalıştırın. Kurulum tamamlanırken tarayıcı eklentisi iletişimi için Windows Native Messaging kaydı (`mdm.exe --register-host`) otomatik olarak yapılandırılır.
 
 ### 2. Chrome / Brave Tarayıcı Eklentisini Yükleme

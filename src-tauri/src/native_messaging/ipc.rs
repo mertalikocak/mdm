@@ -217,6 +217,10 @@ fn bring_dialog_window_to_front(app_handle: &AppHandle) {
         let _ = main_win.set_size(tauri::LogicalSize::new(520.0, 340.0));
         let _ = main_win.center();
         let _ = main_win.set_always_on_top(true);
+        #[cfg(target_os = "windows")]
+        if let Ok(hwnd) = main_win.hwnd() {
+            crate::commands::force_hwnd_to_front(hwnd.0 as isize, true);
+        }
         let _ = main_win.set_focus();
     }
 }
@@ -300,6 +304,7 @@ pub async fn process_ipc_request(
             let payload = serde_json::json!({
                 "request_id": uuid::Uuid::new_v4().to_string(),
                 "url": url,
+                "mode": "file",
                 "filename": filename.clone(),
                 "destination_dir": target_dir,
                 "segments": segments,

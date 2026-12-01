@@ -28,6 +28,29 @@ pub async fn analyze_video_url(bin_dir: &Path, url: &str) -> Result<VideoAnalysi
     analyze_video_url_with_headers(bin_dir, url, None, None, None, None).await
 }
 
+const NON_MEDIA_EXTENSIONS: &[&str] = &[
+    "zip", "rar", "7z", "tar", "gz", "bz2", "xz", "tgz", "iso", "img", "exe", "msi", "apk",
+    "dmg", "pkg", "deb", "rpm", "pdf", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "bin",
+    "torrent", "dll", "txt", "csv",
+];
+
+const KNOWN_MEDIA_EXTENSIONS: &[&str] = &[
+    "mp4", "mkv", "webm", "mov", "avi", "flv", "wmv", "m4v", "ts", "m4a", "mp3", "aac",
+    "opus", "ogg", "wav", "flac",
+];
+
+fn extract_lowercase_extension(path_or_url: &str) -> Option<String> {
+    let clean = path_or_url.split(['?', '#']).next().unwrap_or(path_or_url);
+    let last_seg = clean.rsplit('/').next().unwrap_or(clean);
+    let (_, ext) = last_seg.rsplit_once('.')?;
+    let trimmed = ext.trim().to_ascii_lowercase();
+    if trimmed.is_empty() {
+        None
+    } else {
+        Some(trimmed)
+    }
+}
+
 pub async fn analyze_video_url_with_headers(
     bin_dir: &Path,
     url: &str,
@@ -40,6 +63,12 @@ pub async fn analyze_video_url_with_headers(
     let parsed_url = url::Url::parse(url).map_err(|_| "Geçersiz web adresi.".to_string())?;
     if parsed_url.scheme() != "http" && parsed_url.scheme() != "https" {
         return Err("Yalnızca HTTP ve HTTPS video bağlantıları desteklenir.".to_string());
+    }
+
+    if let Some(ext) = extract_lowercase_extension(parsed_url.path()) {
+        if NON_MEDIA_EXTENSIONS.contains(&ext.as_str()) {
+            return Err("Bu bağlantı bir video değil, normal dosya bağlantısıdır.".to_string());
+        }
     }
 
     // 2. Locate yt-dlp
@@ -200,9 +229,16 @@ pub async fn analyze_video_url_with_headers(
             }
         };
 
+    // Reject non-media binary/archive files matched by yt-dlp's generic extractor
+    let top_ext = val["ext"].as_str().unwrap_or("").to_ascii_lowercase();
+    if NON_MEDIA_EXTENSIONS.contains(&top_ext.as_str()) {
+        return Err("Bu bağlantı bir video değil, normal dosya bağlantısıdır.".to_string());
+    }
+
     // 5. Inspect available raw formats and find the preferred audio stream size
     let mut available_heights = BTreeSet::new();
     let mut has_audio = false;
+    let mut has_any_codec_or_media = false;
     let mut last_exact_audio: Option<u64> = None;
     let mut last_est_audio: Option<u64> = None;
 
@@ -210,6 +246,16 @@ pub async fn analyze_video_url_with_headers(
         for f in formats {
             let vcodec = f["vcodec"].as_str().unwrap_or("none");
             let acodec = f["acodec"].as_str().unwrap_or("none");
+            let fmt_ext = f["ext"].as_str().unwrap_or("").to_ascii_lowercase();
+            let proto = f["protocol"].as_str().unwrap_or("").to_ascii_lowercase();
+            if vcodec != "none"
+                || acodec != "none"
+                || KNOWN_MEDIA_EXTENSIONS.contains(&fmt_ext.as_str())
+                || proto.contains("m3u8")
+                || proto.contains("dash")
+            {
+                has_any_codec_or_media = true;
+            }
             if acodec != "none" {
                 has_audio = true;
                 if vcodec == "none" {
@@ -222,6 +268,13 @@ pub async fn analyze_video_url_with_headers(
                 }
             }
         }
+    }
+    if available_heights.is_empty()
+        && !has_audio
+        && !has_any_codec_or_media
+        && !KNOWN_MEDIA_EXTENSIONS.contains(&top_ext.as_str())
+    {
+        return Err("Bu bağlantı bir video değil, normal dosya bağlantısıdır.".to_string());
     }
     let best_audio_size = last_exact_audio.or(last_est_audio);
 

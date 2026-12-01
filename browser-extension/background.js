@@ -136,7 +136,17 @@ function sanitizeFacebookCdnUrl(rawUrl) {
 }
 
 const IGNORED_MEDIA_EXTENSIONS =
-  /\.(jpg|jpeg|png|webp|gif|svg|ico|srt|vtt|css|js|json|woff|woff2|ttf|otf|ts|m4s)(\?|$)/i;
+  /\.(jpg|jpeg|png|webp|gif|svg|ico|srt|vtt|css|js|json|woff|woff2|ttf|otf|ts|m4s|zip|rar|7z|tar|gz|bz2|xz|tgz|iso|img|exe|msi|apk|dmg|pkg|deb|rpm|pdf|doc|docx|xls|xlsx|ppt|pptx|bin|torrent)(\?|$|#)/i;
+
+function urlMatchesDomains(rawUrl, domains) {
+  if (!rawUrl) return false;
+  try {
+    const host = new URL(rawUrl).hostname.toLowerCase();
+    return domains.some((d) => host === d || host.endsWith(`.${d}`));
+  } catch {
+    return false;
+  }
+}
 
 if (chrome.webRequest && chrome.webRequest.onBeforeRequest) {
   chrome.webRequest.onBeforeRequest.addListener(
@@ -271,7 +281,17 @@ chrome.contextMenus.onClicked.addListener(async (info, tab) => {
     // Therefore, the page URL (tab.url or info.pageUrl) is the real canonical URL that yt-dlp needs.
     let targetUrl = info.pageUrl || tab?.url || info.srcUrl;
     if (info.srcUrl && !info.srcUrl.startsWith("blob:") && !info.srcUrl.startsWith("data:")) {
-      const isVideoPlatform = /(youtube\.com|youtu\.be|vimeo\.com|dailymotion\.com|tiktok\.com|twitter\.com|x\.com|instagram\.com|facebook\.com)/i.test(tab?.url || "");
+      const isVideoPlatform = urlMatchesDomains(tab?.url, [
+        "youtube.com",
+        "youtu.be",
+        "vimeo.com",
+        "dailymotion.com",
+        "tiktok.com",
+        "twitter.com",
+        "x.com",
+        "instagram.com",
+        "facebook.com",
+      ]);
       if (!isVideoPlatform) {
         targetUrl = info.srcUrl;
       }
@@ -774,12 +794,8 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
         }
 
         const isStreamingPlatform =
-          tabUrl.includes("youtube.com") ||
-          tabUrl.includes("youtu.be") ||
-          u.includes("youtube.com") ||
-          u.includes("youtu.be") ||
-          tabUrl.includes("tiktok.com") ||
-          tabUrl.includes("vimeo.com");
+          urlMatchesDomains(tabUrl, ["youtube.com", "youtu.be", "tiktok.com", "vimeo.com"]) ||
+          urlMatchesDomains(u, ["youtube.com", "youtu.be", "tiktok.com", "vimeo.com"]);
 
         const isDirectMediaUrl = (val) =>
           /\.(m3u8|mpd|mp4|webm|mkv)(\?|$|#)/i.test(val || "") ||
@@ -790,10 +806,8 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
 
         // On embed players (e.g. rapidrame, vidmoly, closeload), wait briefly if the stream request started right as user clicked
         const isFbOrTw =
-          tabUrl.includes("facebook.com") ||
-          u.includes("facebook.com") ||
-          tabUrl.includes("twitter.com") ||
-          tabUrl.includes("x.com");
+          urlMatchesDomains(tabUrl, ["facebook.com", "twitter.com", "x.com"]) ||
+          urlMatchesDomains(u, ["facebook.com", "twitter.com", "x.com"]);
 
         if (!isStreamingPlatform && !isFbOrTw && tabId && tabStreams.length === 0 && !isDirectMediaUrl(u)) {
           for (let retry = 0; retry < 3; retry++) {
@@ -863,7 +877,7 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
                 effectiveReferrer = chosenStream.initiator;
               }
             }
-          } else if (!u.includes("twimg.com") && (tabUrl.includes("twitter.com") || tabUrl.includes("x.com"))) {
+          } else if (!u.includes("twimg.com") && urlMatchesDomains(tabUrl, ["twitter.com", "x.com"])) {
             const twStreams = tabStreams.filter((s) => (s.url.includes("video.twimg.com") || s.url.includes(".mp4")) && !IGNORED_MEDIA_EXTENSIONS.test(s.url));
             const progressiveTw = twStreams.find((s) => isProgressiveStream(s.url));
             const newestTw = [...twStreams].filter((s) => isVideoStream(s.url)).sort((a, b) => (b.timestamp || 0) - (a.timestamp || 0))[0];

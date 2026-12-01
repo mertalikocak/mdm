@@ -365,7 +365,7 @@ export const SettingsModal: React.FC<Props> = ({
                   Uygulama Güncelleme
                 </span>
                 <span className="text-[10.5px] font-mono px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-700">
-                  v{updateInfo?.current_version || '0.1.0'}
+                  v{updateInfo?.current_version || '1.1.0'}
                 </span>
               </div>
               <div className="flex items-center gap-1.5">

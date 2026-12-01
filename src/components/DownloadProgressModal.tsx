@@ -42,7 +42,7 @@ function playCompletionChime() {
     gain.connect(ctx.destination);
     osc.start();
     osc.stop(ctx.currentTime + 0.4);
-  } catch {}
+  } catch { }
 }
 
 export const DownloadProgressModal: React.FC<Props> = ({
@@ -67,8 +67,17 @@ export const DownloadProgressModal: React.FC<Props> = ({
   const [limitKbps, setLimitKbps] = useState<number>(2048);
   const [limiterSavedMsg, setLimiterSavedMsg] = useState<string | null>(null);
 
+  const prevTaskIdRef = useRef<string | undefined>(task?.id);
   const prevStatusRef = useRef<string | undefined>(task?.status);
   const hasTriggeredCompleteRef = useRef<boolean>(false);
+
+  useEffect(() => {
+    if (task?.id !== prevTaskIdRef.current) {
+      prevTaskIdRef.current = task?.id;
+      prevStatusRef.current = task?.status;
+      hasTriggeredCompleteRef.current = false;
+    }
+  }, [task?.id, task?.status]);
 
   // Sync speed limiter UI state from backend settings on open
   useEffect(() => {
@@ -83,7 +92,7 @@ export const DownloadProgressModal: React.FC<Props> = ({
         } else {
           setIsLimiterEnabled(false);
         }
-      } catch {}
+      } catch { }
     })();
   }, [isOpen]);
 
@@ -117,10 +126,31 @@ export const DownloadProgressModal: React.FC<Props> = ({
         setTimeout(() => {
           onClose();
         }, 800);
+      } else if (isTauri) {
+        (async () => {
+          try {
+            const { invoke } = await import('@tauri-apps/api/core');
+            if (isStandalone) {
+              await invoke('bring_window_to_front', {
+                title: `İndirme Tamamlandı - ${task.filename}`,
+                width: 520,
+                height: 340,
+                center: true,
+                alwaysOnTop: true,
+              });
+            } else {
+              await invoke('bring_window_to_front', {
+                alwaysOnTop: true,
+              });
+            }
+          } catch (e) {
+            console.warn('bring_window_to_front completion error:', e);
+          }
+        })();
       }
     }
     prevStatusRef.current = task.status;
-  }, [task?.status, playSoundOnComplete, openFileOnComplete, closeOnComplete, onOpenFile, onClose, task?.destination_path]);
+  }, [isStandalone, task?.filename, task?.status, playSoundOnComplete, openFileOnComplete, closeOnComplete, onOpenFile, onClose, task?.destination_path]);
 
   // Adjust standalone window title & size only while visible/active
   useEffect(() => {
@@ -200,10 +230,10 @@ export const DownloadProgressModal: React.FC<Props> = ({
       info: isCompleted
         ? 'Tamamlandı (yt-dlp / FFmpeg)'
         : isPaused
-        ? 'Duraklatıldı'
-        : isAudioOnly
-        ? 'yt-dlp ses akışı indiriliyor...'
-        : 'yt-dlp görüntü + ses akışı indiriliyor...',
+          ? 'Duraklatıldı'
+          : isAudioOnly
+            ? 'yt-dlp ses akışı indiriliyor...'
+            : 'yt-dlp görüntü + ses akışı indiriliyor...',
     });
   } else if (task.segments && task.segments.length > 0) {
     task.segments.forEach((s) => {
@@ -332,31 +362,28 @@ export const DownloadProgressModal: React.FC<Props> = ({
         <div className="flex items-center gap-1">
           <button
             onClick={() => setActiveTab('status')}
-            className={`px-3 py-1.5 text-xs font-medium rounded-t border-t border-l border-r ${
-              activeTab === 'status'
+            className={`px-3 py-1.5 text-xs font-medium rounded-t border-t border-l border-r ${activeTab === 'status'
                 ? 'bg-[#f0f0f0] dark:bg-[#1f242b] border-slate-300 dark:border-slate-700 text-slate-900 dark:text-white -mb-px'
                 : 'border-transparent text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
-            }`}
+              }`}
           >
             İndirme durumu
           </button>
           <button
             onClick={() => setActiveTab('limiter')}
-            className={`px-3 py-1.5 text-xs font-medium rounded-t border-t border-l border-r ${
-              activeTab === 'limiter'
+            className={`px-3 py-1.5 text-xs font-medium rounded-t border-t border-l border-r ${activeTab === 'limiter'
                 ? 'bg-[#f0f0f0] dark:bg-[#1f242b] border-slate-300 dark:border-slate-700 text-slate-900 dark:text-white -mb-px'
                 : 'border-transparent text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
-            }`}
+              }`}
           >
             Hız Sınırlayıcı
           </button>
           <button
             onClick={() => setActiveTab('completion')}
-            className={`px-3 py-1.5 text-xs font-medium rounded-t border-t border-l border-r ${
-              activeTab === 'completion'
+            className={`px-3 py-1.5 text-xs font-medium rounded-t border-t border-l border-r ${activeTab === 'completion'
                 ? 'bg-[#f0f0f0] dark:bg-[#1f242b] border-slate-300 dark:border-slate-700 text-slate-900 dark:text-white -mb-px'
                 : 'border-transparent text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
-            }`}
+              }`}
           >
             Tamamlanma seçenekleri
           </button>

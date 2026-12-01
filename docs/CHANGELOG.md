@@ -278,3 +278,73 @@
 - `cmd /c "cd src-tauri && cargo build --release --bins --features custom-protocol"` -> exit code `0` (`3m 51s`).
 - Rebuilt NSIS setup EXE (`sha256: 255cf8f30868a19f3f59d153f96433acfdd92ab0c5ce3dea4decdfd197e206e4`) and extension/portable/setup ZIP archives.
 **Known issues:** Existing unpacked Chrome/Brave extension users must click Reload in `chrome://extensions` / `brave://extensions` to pick up `manifest.json` (`tabs`) and `background.js`.
+
+### [2026-11-23] - Prevent Archive/Binary File Downloads From Routing to `yt-dlp` Video Mode
+
+**Summary:** Fixed a bug where downloading `.zip` (or other archive/binary files) from file-hosting sites could match an unanchored `x.com` domain check (e.g., `dropbox.com`, `box.com`, `filebox.com`, `yandex.com`) or `yt-dlp`'s generic extractor and be routed to Video (`yt-dlp`) mode instead of MDM's segmented file downloader.
+**Modified files:** `src/utils/videoUrl.ts`, `src-tauri/src/native_messaging/ipc.rs`, `src/App.tsx`, `src/components/AddDownloadModal.tsx`, `src-tauri/src/video/analyzer.rs`, `browser-extension/background.js`, `src-tauri/tests/integration_tests.rs`, `latest.json`, `docs/PROJECT_CONTEXT.md`.
+**Technical details:**
+- Replaced the unanchored `VIDEO_URL_RE` pattern (`/...|x\.com/i`) with `isKnownVideoPlatformUrl` and `isNonVideoFileTarget` in `src/utils/videoUrl.ts`, enforcing exact hostname/subdomain boundaries and explicitly excluding archive/binary extensions and MIME types.
+- Added `"mode": "file"` to the IPC payload emitted by `ExtensionRequest::AddDownload` (`ipc.rs`), preserved explicit `'file'` mode in `App.tsx` and `AddDownloadModal.tsx`, and added automatic fallback to file probing if video analysis reports a non-video file target.
+- Hardened `analyze_video_url_with_headers` (`src-tauri/src/video/analyzer.rs`) to reject non-media archive/binary extensions before invoking `yt-dlp` and reject `yt-dlp` generic extractor responses lacking video/audio codecs or media extensions.
+- Expanded `IGNORED_MEDIA_EXTENSIONS` with archive/binary extensions and replaced substring `.includes("x.com")` checks with exact `urlMatchesDomains` hostname checks in `browser-extension/background.js`.
+**Database changes:** None.
+**Tests:**
+- `cmd /c "node --check browser-extension\background.js && npx tsc --noEmit && npm run build && cd src-tauri && cargo test && cargo build --release --bins --features custom-protocol"` -> exit code `0` (`vite` 1608 modules in `18.61s`, `cargo test`: **35 passed, 0 failed** in `4.10s`, release build `5m 44s`).
+- Synced `prepare-resources.cjs`, `dist-installer\portable\`, rebuilt NSIS setup EXE (`sha256: d399c075b24a20b831239e841399236020c1915639adaf25f089c9f703cb0bde`) and ZIP archives.
+**Known issues:** Changes are kept locally only (not pushed to Git as requested); reload unpacked browser extension (`chrome://extensions`) and use updated local binaries to verify live.
+
+### [2026-11-23] - Force Download Completion Popup Above All Windows (Win32 Topmost)
+
+**Summary:** Fixed download completion popups remaining behind active applications, minimized, or hidden in the system tray by adding a native Win32 foreground/topmost window activation command triggered whenever any download transitions to `completed`.
+**Modified files:** `src-tauri/src/commands.rs`, `src-tauri/src/lib.rs`, `src-tauri/src/native_messaging/ipc.rs`, `src/App.tsx`, `src/components/DownloadProgressModal.tsx`, `latest.json`, `docs/PROJECT_CONTEXT.md`.
+**Technical details:**
+- Added `force_hwnd_to_front` (Win32 `ShowWindow(SW_RESTORE/SW_SHOW)`, `AttachThreadInput`, `SetWindowPos(HWND_TOPMOST)`, `BringWindowToTop`, `SetForegroundWindow`) and Tauri command `bring_window_to_front` in `commands.rs` (registered in `lib.rs` and reused in `ipc.rs` `bring_dialog_window_to_front`).
+- Updated `refreshTasks()` in `src/App.tsx` with `prevTaskStatusesRef` to detect live status transitions to `completed` (skipping initial startup load), automatically opening compact `520x340` topmost mode when hidden/minimized or raising the dashboard when open, and resetting `alwaysOnTop(false)` when closed.
+- Updated `src/components/DownloadProgressModal.tsx` with a `prevTaskIdRef` reset guard and `bring_window_to_front` call on completion (when auto-close and auto-open are unchecked).
+**Database changes:** None.
+**Tests:**
+- `cmd /c "npx tsc --noEmit && npm run build && cd src-tauri && cargo test && cargo build --release --bins --features custom-protocol"` -> exit code `0` (`vite` 1608 modules in `13.55s`, `cargo test`: **35 passed, 0 failed** in `4.94s`, release build `5m 56s`).
+- Rebuilt NSIS setup EXE (`sha256: 8306bf118c8f3478f9ac404a3f9d0104b9c5be88ba115262b12da8dcbec0fcb2`) and ZIP archives locally.
+**Known issues:** Kept locally only (not pushed to Git).
+
+### [2026-11-24] - Adaptive Rate-Limit (`HTTP 429`) Throttling, Progress-Reset Retries & Single-Stream Auto-Resume
+
+**Summary:** Fixed multi-GB downloads (such as Gofile `5.90 GB` transfers) interrupting every 10–15% with `Unexpected server status: 429` by parsing `Retry-After`, adaptively lowering concurrent connections, preserving downloaded progress across rate limits, and adding retry/resume resilience to single-stream transfers.
+**Modified files:** `src-tauri/src/engine/worker.rs`, `src-tauri/src/engine/manager.rs`, `src-tauri/tests/integration_tests.rs`, `latest.json`, `docs/DECISIONS.md`, `docs/PROJECT_CONTEXT.md`.
+**Technical details:**
+- Added `WorkerError::RateLimited { status, retry_after_secs }`, `parse_retry_after_secs` (clamped `1..=120s`), and `Content-Length` session EOF verification in `DownloadWorker::download_single` / `stream_to_file` (`worker.rs`), plus exported `wait_for_cancel`.
+- Added per-task `AdaptiveThrottle` in `manager.rs` to stagger segment start, enforce shared cooldowns on `429`/`503`, halve concurrent connections (`8 -> 4 -> 2 -> 1`) dynamically, and reset consecutive retry counters whenever disk bytes increase.
+- Restricted `cleanup_task_temp_files` single-stream fallback in `manager.rs` so existing `.part*` progress is never wiped once `downloaded_bytes > 0`, and wrapped single-stream / fallback runs in `download_single_with_retries`.
+**Database changes:** None.
+**Tests:**
+- `cmd /c "cd src-tauri && cargo test && cargo build --release --bins --features custom-protocol"` -> exit code `0` (`tests\integration_tests.rs`: **37 passed, 0 failed** in `4.80s`, including `test_manager_multi_segment_429_throttles_and_resumes_without_data_loss` and `test_manager_single_stream_429_and_early_eof_auto_resumes`; release build `7m 07s` with 0 warnings).
+- Rebuilt NSIS setup EXE (`sha256: 094d7ba11b753e82067b1131358818c50dbbe6542328b0c86ce151c916cd8be2`) and ZIP archives locally.
+**Known issues:** Kept locally only (not pushed to Git).
+
+### [2026-11-24] - Automatic File-Type Category Detection & Persistent Per-Category Folder Memory
+
+**Summary:** Fixed automatic file-type classification (e.g., `.zip`/`.rar`/`.7z` -> `Sıkıştırılmış`, `.exe`/`.msi` -> `Programlar`, `.pdf`/`.docx` -> `Belgeler`, etc.) and made the `"<Kategori>" için bu kayıt klasörünü kullan` checkbox persist per-category destination folders in SQLite settings.
+**Modified files:** `src/utils/categoryUtils.ts`, `src-tauri/src/engine/task.rs`, `src-tauri/src/commands.rs`, `src-tauri/src/engine/manager.rs`, `src/types/download.ts`, `src/App.tsx`, `src/components/AddDownloadModal.tsx`, `latest.json`, `docs/PROJECT_CONTEXT.md`.
+**Technical details:**
+- Created `src/utils/categoryUtils.ts` (`detectCategoryFromFilenameOrUrl`, `mapBackendCategoryToLabel`) to classify downloads immediately from filename, URL path, MIME type, and backend `DownloadProbeInfo.category`.
+- Added `#[serde(default)] category_paths: HashMap<String, String>` to `AppSettings` (`task.rs`, `download.ts`) and wired `handleRememberCategoryPath` (`App.tsx`) through `update_settings` SQLite persistence.
+- Updated `AddDownloadModal.tsx` (`applyCategoryAndRememberedDir`, `userEditedDestRef`, `userEditedCategoryRef`) to auto-select detected category, load its remembered folder when available, and save or clear `category_paths[category]` on submit; added `std::fs::create_dir_all` safeguards in `manager.rs` and `commands.rs`.
+**Database changes:** None (`category_paths` defaults to `{}` cleanly via `#[serde(default)]` in `app_settings`).
+**Tests:**
+- `cmd /c "npx tsc --noEmit && npm run build && cd src-tauri && cargo test && cargo build --release --bins --features custom-protocol"` -> exit code `0` (`vite` 1609 modules in `8.07s`, `cargo test`: **37 passed, 0 failed** in `4.31s`, release build `2m 45s`).
+- Rebuilt NSIS setup EXE (`sha256: c9e74bb4d94c8206a8fb07180cc15ab465467002c77300e9f67cdbe59b3ee8eb`) and ZIP archives locally.
+**Known issues:** Kept locally only (not pushed to Git).
+
+### [2026-12-01] - Release v1.1.0
+
+**Summary:** Bumped application, extension, UI, documentation, and installer manifests to `v1.1.0`, rebuilt all signed release binaries and distribution archives, regenerated landing pages, and published `v1.1.0` to GitHub (`main` + `v1.1.0` tag & Release).
+**Modified files:** `package.json`, `src-tauri/Cargo.toml`, `src-tauri/tauri.conf.json`, `browser-extension/manifest.json`, `src/components/Sidebar.tsx`, `src/components/SettingsModal.tsx`, `README.md`, `scripts/build_landing_page.cjs`, `mdm_tanitim.html`, `latest.json`, `docs/PROJECT_CONTEXT.md`.
+**Technical details:**
+- Unified all bundle versions to `1.1.0` (`Mak Download Manager_1.1.0_x64-setup.exe`, `mdm-browser-extension-v1.1.0.zip`, `mdm-portable-v1.1.0-x64.zip`).
+- Regenerated `mdm_tanitim.html`, `dist-installer/index.html`, and `drive-yuklenecekler/mdm_tanitim.html` via `scripts/build_landing_page.cjs`.
+**Database changes:** None.
+**Tests:**
+- `cmd /c "node --check browser-extension\background.js && npx tsc --noEmit && pushd src-tauri && cargo test && cargo build --release --bin mdm_host --features custom-protocol && popd && npx tauri build --bundles nsis"` -> exit code `0` (`cargo test`: **37 passed, 0 failed** in `4.27s`; `vite` 1609 modules in `9.77s`; `mdm.exe` `4m 17s`; NSIS bundle `Mak Download Manager_1.1.0_x64-setup.exe`, `7.06 MiB`, `sha256: 5eeee0f34177743df69cca32e19ca8e3eb83d1448eb6ed2829b523f7ca3870ea`).
+- `cmd /c "node scripts\build_landing_page.cjs"` -> exit code `0`.
+**Known issues:** None.

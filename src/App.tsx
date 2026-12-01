@@ -16,6 +16,7 @@ import {
   INITIAL_MOCK_TASKS,
   INITIAL_MOCK_SETTINGS,
 } from './mock/mockData';
+import { isKnownVideoPlatformUrl } from './utils/videoUrl';
 
 // Tauri API dynamic loader
 const isTauri = typeof window !== 'undefined' && Boolean((window as any).__TAURI_INTERNALS__);
@@ -41,6 +42,13 @@ async function openCompactWindow(title = 'Dosya İndirme Bilgisi', width = 520, 
     await win.center();
     await win.setAlwaysOnTop(true);
     await win.setFocus();
+    await invokeTauri('bring_window_to_front', {
+      title,
+      width,
+      height,
+      center: true,
+      alwaysOnTop: true,
+    });
   } catch (e) {
     console.error(e);
   }
@@ -105,6 +113,7 @@ export const App: React.FC = () => {
     userAgent?: string;
     error?: string;
     fileSize?: number;
+    mimeType?: string;
   } | null>(() => {
     if (shotParams.shot === 'confirm-video') {
       return {
@@ -183,6 +192,23 @@ export const App: React.FC = () => {
     shotParams.shot === 'progress' ? 'mock-1' : null
   );
   const lastConfirmRequestIdRef = useRef<string | null>(null);
+  const prevTaskStatusesRef = useRef<Map<string, string>>(new Map());
+  const hasLoadedTasksRef = useRef(false);
+  const activeProcessTaskIdRef = useRef<string | null>(activeProcessTaskId);
+  const isCompactDialogModeRef = useRef<boolean>(isCompactDialogMode);
+  const isAddModalOpenRef = useRef<boolean>(isAddModalOpen);
+
+  useEffect(() => {
+    activeProcessTaskIdRef.current = activeProcessTaskId;
+  }, [activeProcessTaskId]);
+
+  useEffect(() => {
+    isCompactDialogModeRef.current = isCompactDialogMode;
+  }, [isCompactDialogMode]);
+
+  useEffect(() => {
+    isAddModalOpenRef.current = isAddModalOpen;
+  }, [isAddModalOpen]);
 
   const openConfirmPayload = useCallback(async (payload: any, fromLiveEvent: boolean) => {
     if (!payload || !payload.url) return;
@@ -193,12 +219,13 @@ export const App: React.FC = () => {
       lastConfirmRequestIdRef.current = payload.request_id;
     }
     if (fromLiveEvent) {
-      invokeTauri('check_pending_confirm').catch(() => {});
+      invokeTauri('check_pending_confirm').catch(() => { });
     }
 
     const isVideoMode =
       payload.mode === 'video' ||
-      /(youtube\.com|youtu\.be|vimeo\.com|dailymotion\.com|tiktok\.com|twitter\.com|x\.com)/i.test(payload.url);
+      (payload.mode !== 'file' &&
+        isKnownVideoPlatformUrl(payload.url, payload.filename, payload.mime_type));
 
     setPendingDownload({
       url: payload.url,
@@ -212,6 +239,7 @@ export const App: React.FC = () => {
       userAgent: payload.user_agent || undefined,
       error: payload.error || undefined,
       fileSize: typeof payload.file_size === 'number' && payload.file_size > 0 ? payload.file_size : undefined,
+      mimeType: payload.mime_type || undefined,
     });
     setIsAddModalOpen(true);
     setIsCompactDialogMode(true);
@@ -274,6 +302,41 @@ export const App: React.FC = () => {
         const loadedSettings = await invokeTauri<AppSettings>('get_settings');
         setSettings(loadedSettings);
         setTheme(loadedSettings.theme);
+
+        let newlyCompletedTask: DownloadTask | null = null;
+        if (hasLoadedTasksRef.current) {
+          for (const task of loadedTasks) {
+            const prevStatus = prevTaskStatusesRef.current.get(task.id);
+            if (prevStatus && prevStatus !== 'completed' && task.status === 'completed') {
+              newlyCompletedTask = task;
+            }
+          }
+        }
+        hasLoadedTasksRef.current = true;
+        const nextStatusMap = new Map<string, string>();
+        for (const task of loadedTasks) {
+          nextStatusMap.set(task.id, task.status);
+        }
+        prevTaskStatusesRef.current = nextStatusMap;
+
+        if (newlyCompletedTask && !isAddModalOpenRef.current) {
+          const alreadyShowingThisTask = activeProcessTaskIdRef.current === newlyCompletedTask.id;
+          if (!alreadyShowingThisTask) {
+            setActiveProcessTaskId(newlyCompletedTask.id);
+            let windowVisible = false;
+            try {
+              const { getCurrentWebviewWindow } = await import('@tauri-apps/api/webviewWindow');
+              windowVisible = await getCurrentWebviewWindow().isVisible();
+            } catch { }
+
+            if (isCompactDialogModeRef.current || !windowVisible) {
+              setIsCompactDialogMode(true);
+              await openCompactWindow(`İndirme Tamamlandı - ${newlyCompletedTask.filename}`, 520, 340);
+            } else {
+              await invokeTauri('bring_window_to_front', { alwaysOnTop: true });
+            }
+          }
+        }
       } catch (err) {
         console.error('Failed to load tasks from Tauri engine:', err);
       }
@@ -575,6 +638,30 @@ export const App: React.FC = () => {
     }
   };
 
+  const handleRememberCategoryPath = useCallback(
+    async (category: string, dirPath: string) => {
+      const nextPaths: Record<string, string> = { ...(settings.category_paths || {}) };
+      if (dirPath && dirPath.trim()) {
+        nextPaths[category] = dirPath.trim();
+      } else {
+        delete nextPaths[category];
+      }
+      const updated: AppSettings = {
+        ...settings,
+        category_paths: nextPaths,
+      };
+      setSettings(updated);
+      if (isTauri) {
+        try {
+          await invokeTauri('update_settings', { settings: updated });
+        } catch (err) {
+          console.error('Failed to save category path:', err);
+        }
+      }
+    },
+    [settings]
+  );
+
   const toggleTheme = () => {
     const next = theme === 'dark' ? 'light' : 'dark';
     setTheme(next);
@@ -786,6 +873,9 @@ export const App: React.FC = () => {
             initialUserAgent={pendingDownload?.userAgent}
             initialError={pendingDownload?.error}
             initialFileSize={pendingDownload?.fileSize}
+            initialMimeType={pendingDownload?.mimeType}
+            categoryPaths={settings.category_paths}
+            onRememberCategoryPath={handleRememberCategoryPath}
           />
         </div>
       );
@@ -910,6 +1000,9 @@ export const App: React.FC = () => {
         initialReferrer={pendingDownload?.referrer}
         initialUserAgent={pendingDownload?.userAgent}
         initialFileSize={pendingDownload?.fileSize}
+        initialMimeType={pendingDownload?.mimeType}
+        categoryPaths={settings.category_paths}
+        onRememberCategoryPath={handleRememberCategoryPath}
       />
 
       <SettingsModal
@@ -928,7 +1021,15 @@ export const App: React.FC = () => {
           isOpen={true}
           isStandalone={false}
           task={activeProcessTask}
-          onClose={() => setActiveProcessTaskId(null)}
+          onClose={async () => {
+            setActiveProcessTaskId(null);
+            if (isTauri) {
+              try {
+                const { getCurrentWebviewWindow } = await import('@tauri-apps/api/webviewWindow');
+                await getCurrentWebviewWindow().setAlwaysOnTop(false);
+              } catch { }
+            }
+          }}
           onPause={handlePause}
           onResume={handleResume}
           onCancel={handleCancel}

@@ -27,9 +27,9 @@ function formatPkgSize(filePath, fallback) {
 }
 
 const pkgSizes = {
-  setupExe: formatPkgSize(path.join(driveDir, "Mak Download Manager_0.1.0_x64-setup.exe"), "6.9 MB"),
-  extensionZip: formatPkgSize(path.join(driveDir, "mdm-browser-extension-v1.0.0.zip"), "63 KB"),
-  portableZip: formatPkgSize(path.join(driveDir, "mdm-portable-v0.1.0-x64.zip"), "8.7 MB"),
+  setupExe: formatPkgSize(path.join(driveDir, "Mak Download Manager_1.1.0_x64-setup.exe"), "6.9 MB"),
+  extensionZip: formatPkgSize(path.join(driveDir, "mdm-browser-extension-v1.1.0.zip"), "66 KB"),
+  portableZip: formatPkgSize(path.join(driveDir, "mdm-portable-v1.1.0-x64.zip"), "8.7 MB"),
 };
 
 function toDataUri(filePath) {
@@ -1217,7 +1217,7 @@ const html = `<!DOCTYPE html>
       <a href="#download" class="brand">
         <img src="${assets.icon}" alt="Mak Download Manager">
         <span class="brand-title">Mak Download Manager</span>
-        <span class="brand-version">v0.1.0 · x64</span>
+        <span class="brand-version">v1.1.0 · x64</span>
       </a>
 
       <nav class="nav-links" aria-label="Sayfa içi gezinme">
@@ -1274,10 +1274,10 @@ const html = `<!DOCTYPE html>
                 <span class="tag mono">${pkgSizes.setupExe}</span>
               </div>
               <div class="dl-sub">
-                <span class="mono">Mak Download Manager_0.1.0_x64-setup.exe</span> · Kullanıcı dizinine kurulum (yönetici izni gerekmez), Native Messaging otomatik kaydedilir.
+                <span class="mono">Mak Download Manager_1.1.0_x64-setup.exe</span> · Kullanıcı dizinine kurulum (yönetici izni gerekmez), Native Messaging otomatik kaydedilir.
               </div>
             </div>
-            <a id="dlSetup" href="https://github.com/mertalikocak/mdm/releases/latest/download/Mak.Download.Manager_0.1.0_x64-setup.exe" target="_blank" rel="noopener noreferrer" class="dl-btn primary">
+            <a id="dlSetup" href="https://github.com/mertalikocak/mdm/releases/latest/download/Mak.Download.Manager_1.1.0_x64-setup.exe" target="_blank" rel="noopener noreferrer" class="dl-btn primary">
               <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
                 <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
                 <polyline points="7 10 12 15 17 10"></polyline>
@@ -1295,10 +1295,10 @@ const html = `<!DOCTYPE html>
                 <span class="tag mono">${pkgSizes.extensionZip}</span>
               </div>
               <div class="dl-sub">
-                <span class="mono">mdm-browser-extension-v1.0.0.zip</span> · Sağ tık yakalama, video üstü indirme butonu ve otomatik bağlantı aktarımı.
+                <span class="mono">mdm-browser-extension-v1.1.0.zip</span> · Sağ tık yakalama, video üstü indirme butonu ve otomatik bağlantı aktarımı.
               </div>
             </div>
-            <a id="dlExt" href="https://github.com/mertalikocak/mdm/releases/latest/download/mdm-browser-extension-v1.0.0.zip" target="_blank" rel="noopener noreferrer" class="dl-btn">
+            <a id="dlExt" href="https://github.com/mertalikocak/mdm/releases/latest/download/mdm-browser-extension-v1.1.0.zip" target="_blank" rel="noopener noreferrer" class="dl-btn">
               <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
                 <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
                 <polyline points="7 10 12 15 17 10"></polyline>
@@ -1316,10 +1316,10 @@ const html = `<!DOCTYPE html>
                 <span class="tag mono">${pkgSizes.portableZip}</span>
               </div>
               <div class="dl-sub">
-                <span class="mono">mdm-portable-v0.1.0-x64.zip</span> · <span class="mono">mdm.exe</span>, <span class="mono">mdm_host.exe</span> ve <span class="mono">browser-extension/</span> içerir; çıkartıp doğrudan çalıştırın.
+                <span class="mono">mdm-portable-v1.1.0-x64.zip</span> · <span class="mono">mdm.exe</span>, <span class="mono">mdm_host.exe</span> ve <span class="mono">browser-extension/</span> içerir; çıkartıp doğrudan çalıştırın.
               </div>
             </div>
-            <a id="dlPortable" href="https://github.com/mertalikocak/mdm/releases/latest/download/mdm-portable-v0.1.0-x64.zip" target="_blank" rel="noopener noreferrer" class="dl-btn">
+            <a id="dlPortable" href="https://github.com/mertalikocak/mdm/releases/latest/download/mdm-portable-v1.1.0-x64.zip" target="_blank" rel="noopener noreferrer" class="dl-btn">
               <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
                 <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
                 <polyline points="7 10 12 15 17 10"></polyline>
@@ -1556,7 +1556,7 @@ const html = `<!DOCTYPE html>
               <div class="sub-panel">
                 <h4>Seçenek A — Kurulum Sihirbazı (Önerilen)</h4>
                 <ol>
-                  <li><code class="inline-code">Mak Download Manager_0.1.0_x64-setup.exe</code> dosyasını çalıştırın.</li>
+                  <li><code class="inline-code">Mak Download Manager_1.1.0_x64-setup.exe</code> dosyasını çalıştırın.</li>
                   <li>Sihirbaz uygulamayı kullanıcı dizininize kurar, Masaüstü ve Başlat Menüsü kısayollarını oluşturur.</li>
                   <li>Chrome, Brave ve Edge için <strong>Native Messaging Host</strong> (<code class="inline-code">com.mak.mdm</code>) otomatik kaydedilir.</li>
                 </ol>
@@ -1568,7 +1568,7 @@ const html = `<!DOCTYPE html>
               <div class="sub-panel">
                 <h4>Seçenek B — Taşınabilir (Portable) Mod</h4>
                 <ol>
-                  <li><code class="inline-code">mdm-portable-v0.1.0-x64.zip</code> arşivini dilediğiniz bir klasöre çıkartın.</li>
+                  <li><code class="inline-code">mdm-portable-v1.1.0-x64.zip</code> arşivini dilediğiniz bir klasöre çıkartın.</li>
                   <li>Doğrudan <code class="inline-code">mdm.exe</code> dosyasını çalıştırın; ilk açılışta kendi klasöründeki <code class="inline-code">mdm_host.exe</code> ile tarayıcı kaydını otomatik kurar.</li>
                   <li>İsterseniz <code class="inline-code">register_host.bat</code> ile kaydı manuel de yenileyebilirsiniz.</li>
                 </ol>
@@ -1592,7 +1592,7 @@ const html = `<!DOCTYPE html>
               <div class="sub-panel">
                 <h4>1. Eklenti Klasörünü Hazırlayın</h4>
                 <p>
-                  <code class="inline-code">mdm-browser-extension-v1.0.0.zip</code> arşivini bir klasöre çıkartın
+                  <code class="inline-code">mdm-browser-extension-v1.1.0.zip</code> arşivini bir klasöre çıkartın
                   ya da kurulum sihirbazının hazır çıkarttığı klasör yolunu kopyalayın:
                 </p>
                 <div class="copy-row">
@@ -1630,7 +1630,7 @@ const html = `<!DOCTYPE html>
                 </div>
                 <div class="ext-diag-card">
                   <div>
-                    <div style="font-weight: 700; font-size: 13.5px;">Mak Download Manager (MDM) Entegrasyonu <span style="font-weight: 500; color: var(--text-subtle);">1.0.0</span></div>
+                    <div style="font-weight: 700; font-size: 13.5px;">Mak Download Manager (MDM) Entegrasyonu <span style="font-weight: 500; color: var(--text-subtle);">1.1.0</span></div>
                     <div style="font-size: 12px; color: var(--text-muted); margin-top: 2px;">
                       Kimlik (ID): <code class="inline-code">pgeehhablgafglpdgcdnbpfgfcdajijb</code>
                     </div>
@@ -1907,7 +1907,7 @@ const html = `<!DOCTYPE html>
   <footer>
     <div class="container footer-inner">
       <div>
-        <strong>Mak Download Manager (MDM) v0.1.0</strong> · Tauri 2 · Rust · Tokio · Rusqlite WAL · React 18
+        <strong>Mak Download Manager (MDM) v1.1.0</strong> · Tauri 2 · Rust · Tokio · Rusqlite WAL · React 18
       </div>
       <div style="display: flex; gap: 16px;">
         <span>Geliştirici: Mert Ali</span>
@@ -1938,9 +1938,9 @@ const html = `<!DOCTYPE html>
   <script>
     // GitHub Releases resmi doğrudan indirme linkleri:
     const DRIVE_CONFIG = {
-      setupExe: "https://github.com/mertalikocak/mdm/releases/latest/download/Mak.Download.Manager_0.1.0_x64-setup.exe",
-      extensionZip: "https://github.com/mertalikocak/mdm/releases/latest/download/mdm-browser-extension-v1.0.0.zip",
-      portableZip: "https://github.com/mertalikocak/mdm/releases/latest/download/mdm-portable-v0.1.0-x64.zip"
+      setupExe: "https://github.com/mertalikocak/mdm/releases/latest/download/Mak.Download.Manager_1.1.0_x64-setup.exe",
+      extensionZip: "https://github.com/mertalikocak/mdm/releases/latest/download/mdm-browser-extension-v1.1.0.zip",
+      portableZip: "https://github.com/mertalikocak/mdm/releases/latest/download/mdm-portable-v1.1.0-x64.zip"
     };
 
     const SHOTS = {
@@ -1989,7 +1989,7 @@ const html = `<!DOCTYPE html>
         setupEl.rel = "noopener noreferrer";
         setupEl.removeAttribute("download");
       } else {
-        setupEl.href = basePrefix + encodeURI("Mak Download Manager_0.1.0_x64-setup.exe");
+        setupEl.href = basePrefix + encodeURI("Mak Download Manager_1.1.0_x64-setup.exe");
       }
 
       if (DRIVE_CONFIG.extensionZip) {
@@ -1998,7 +1998,7 @@ const html = `<!DOCTYPE html>
         extEl.rel = "noopener noreferrer";
         extEl.removeAttribute("download");
       } else {
-        extEl.href = basePrefix + "mdm-browser-extension-v1.0.0.zip";
+        extEl.href = basePrefix + "mdm-browser-extension-v1.1.0.zip";
       }
 
       if (DRIVE_CONFIG.portableZip) {
@@ -2007,7 +2007,7 @@ const html = `<!DOCTYPE html>
         portEl.rel = "noopener noreferrer";
         portEl.removeAttribute("download");
       } else {
-        portEl.href = basePrefix + "mdm-portable-v0.1.0-x64.zip";
+        portEl.href = basePrefix + "mdm-portable-v1.1.0-x64.zip";
       }
     })();
 

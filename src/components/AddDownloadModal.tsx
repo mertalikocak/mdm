@@ -25,6 +25,8 @@ import {
   DownloadTask,
 } from '../types/download';
 import { formatBytes } from '../utils/formatters';
+import { isKnownVideoPlatformUrl, isNonVideoFileTarget } from '../utils/videoUrl';
+import { detectCategoryFromFilenameOrUrl, mapBackendCategoryToLabel } from '../utils/categoryUtils';
 
 interface Props {
   isOpen: boolean;
@@ -81,13 +83,15 @@ interface Props {
   initialUserAgent?: string;
   initialError?: string;
   initialFileSize?: number;
+  initialMimeType?: string;
+  categoryPaths?: Record<string, string>;
+  onRememberCategoryPath?: (category: string, dirPath: string) => Promise<void> | void;
 }
 
 const isTauri =
   typeof window !== 'undefined' && Boolean((window as any).__TAURI_INTERNALS__);
 
 const KNOWN_MEDIA_EXT_RE = /\.(mp4|m4a|webm|mkv|mp3|aac|opus|ogg|wav|mov|avi|flv)$/i;
-const VIDEO_URL_RE = /(youtube\.com|youtu\.be|vimeo\.com|dailymotion\.com|tiktok\.com|twitter\.com|x\.com)/i;
 
 function sanitizeBasename(name: string): string {
   return name.replace(/[\\/:*?"<>|]+/g, '_').trim();
@@ -136,6 +140,9 @@ export const AddDownloadModal: React.FC<Props> = ({
   initialUserAgent,
   initialError,
   initialFileSize,
+  initialMimeType,
+  categoryPaths,
+  onRememberCategoryPath,
 }) => {
   const [mode, setMode] = useState<'file' | 'video'>(initialMode || 'file');
   const [url, setUrl] = useState(initialUrl);
@@ -167,6 +174,22 @@ export const AddDownloadModal: React.FC<Props> = ({
 
   const debounceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const filenameEditedRef = useRef(false);
+  const userEditedDestRef = useRef(false);
+  const userEditedCategoryRef = useRef(false);
+
+  const applyCategoryAndRememberedDir = (nextCat: string) => {
+    setCategory(nextCat);
+    if (!userEditedDestRef.current) {
+      const remembered = categoryPaths?.[nextCat];
+      if (remembered && remembered.trim()) {
+        setDestDir(remembered.trim());
+        setRememberPath(true);
+      } else {
+        setDestDir(defaultDir || 'C:\\Downloads');
+        setRememberPath(false);
+      }
+    }
+  };
 
   const baseUserPath = React.useMemo(() => {
     const safeDir = destDir || defaultDir || 'C:\\Downloads';
@@ -218,14 +241,25 @@ export const AddDownloadModal: React.FC<Props> = ({
         const resolvedInfo =
           !info.total_bytes && initialFileSize && initialFileSize > 0
             ? {
-                ...info,
-                total_bytes: initialFileSize,
-                formatted_size: formatBytes(initialFileSize),
-              }
+              ...info,
+              total_bytes: initialFileSize,
+              formatted_size: formatBytes(initialFileSize),
+            }
             : info;
         setProbedInfo(resolvedInfo);
         if (!filenameEditedRef.current && resolvedInfo.filename) {
           setCustomFilename((prev) => (prev ? prev : resolvedInfo.filename));
+        }
+        if (!userEditedCategoryRef.current) {
+          const detectedCat =
+            resolvedInfo.category && resolvedInfo.category !== 'general'
+              ? mapBackendCategoryToLabel(resolvedInfo.category)
+              : detectCategoryFromFilenameOrUrl(
+                resolvedInfo.filename,
+                resolvedInfo.url,
+                initialMimeType
+              );
+          applyCategoryAndRememberedDir(detectedCat);
         }
       }
     } catch (err: any) {
@@ -270,7 +304,23 @@ export const AddDownloadModal: React.FC<Props> = ({
         setCustomFilename(`${sanitizeBasename(res.title)}.${ext}`);
       }
     } catch (err: any) {
-      setError(err?.message || String(err) || 'Video analizi başarısız oldu.');
+      const msg = err?.message || String(err) || 'Video analizi başarısız oldu.';
+      const lowerMsg = msg.toLowerCase();
+      if (lowerMsg.includes('normal dosya') || lowerMsg.includes('video değil')) {
+        setMode('file');
+        setCategory('Genel');
+        setVideoInfo(null);
+        setSelectedQuality(null);
+        setError(null);
+        triggerProbeFile(
+          trimmed,
+          overrideCookies ?? cookies ?? initialCookies,
+          overrideReferrer ?? referrer ?? initialReferrer,
+          overrideUserAgent ?? userAgent ?? initialUserAgent
+        );
+        return;
+      }
+      setError(msg);
       setVideoInfo(null);
       setSelectedQuality(null);
     } finally {
@@ -282,23 +332,40 @@ export const AddDownloadModal: React.FC<Props> = ({
   useEffect(() => {
     if (isOpen) {
       filenameEditedRef.current = false;
+      userEditedDestRef.current = false;
+      userEditedCategoryRef.current = false;
       setError(initialError || null);
       setCookies(initialCookies);
       setReferrer(initialReferrer);
       setUserAgent(initialUserAgent);
-      setDestDir(defaultDir || 'C:\\Downloads');
       setSegments(defaultSegments || 8);
       setProbedInfo(null);
       setIsSubmitting(false);
 
-      const looksLikeVideo = Boolean(initialUrl && VIDEO_URL_RE.test(initialUrl));
+      const looksLikeVideo = Boolean(initialUrl && isKnownVideoPlatformUrl(initialUrl, initialFilename, initialMimeType));
       const effectiveMode: 'file' | 'video' =
-        initialMode === 'video' || (!initialMode && looksLikeVideo) || (initialMode !== 'file' && looksLikeVideo)
+        initialMode === 'video'
           ? 'video'
-          : 'file';
+          : initialMode === 'file'
+            ? 'file'
+            : looksLikeVideo
+              ? 'video'
+              : 'file';
 
       setMode(effectiveMode);
-      setCategory(effectiveMode === 'video' ? 'Video' : 'Genel');
+      const initialCat =
+        effectiveMode === 'video'
+          ? 'Video'
+          : detectCategoryFromFilenameOrUrl(initialFilename, initialUrl, initialMimeType);
+      setCategory(initialCat);
+      const rememberedInitial = categoryPaths?.[initialCat];
+      if (rememberedInitial && rememberedInitial.trim()) {
+        setDestDir(rememberedInitial.trim());
+        setRememberPath(true);
+      } else {
+        setDestDir(defaultDir || 'C:\\Downloads');
+        setRememberPath(false);
+      }
 
       if (initialVideoData) {
         setVideoInfo(initialVideoData);
@@ -382,6 +449,7 @@ export const AddDownloadModal: React.FC<Props> = ({
     if (!isTauri) {
       const entered = window.prompt('Kaydedilecek klasör yolunu girin:', destDir);
       if (entered && entered.trim()) {
+        userEditedDestRef.current = true;
         setDestDir(entered.trim());
       }
       return;
@@ -390,6 +458,7 @@ export const AddDownloadModal: React.FC<Props> = ({
       const { invoke } = await import('@tauri-apps/api/core');
       const selected = await invoke<string | null>('pick_folder');
       if (selected && selected.trim()) {
+        userEditedDestRef.current = true;
         setDestDir(selected.trim());
       }
     } catch (e) {
@@ -397,15 +466,33 @@ export const AddDownloadModal: React.FC<Props> = ({
     }
   };
 
+  const handleCategoryChange = (nextCat: string) => {
+    userEditedCategoryRef.current = true;
+    applyCategoryAndRememberedDir(nextCat);
+  };
+
   const handleUrlChange = (newVal: string) => {
     setUrl(newVal);
     setError(null);
     setProbedInfo(null);
 
-    if (VIDEO_URL_RE.test(newVal)) {
+    if (isKnownVideoPlatformUrl(newVal)) {
       setMode('video');
-      setCategory('Video');
+      if (!userEditedCategoryRef.current) {
+        applyCategoryAndRememberedDir('Video');
+      } else {
+        setCategory('Video');
+      }
       return;
+    }
+
+    if (isNonVideoFileTarget(newVal)) {
+      setMode('file');
+    }
+
+    if (!userEditedCategoryRef.current) {
+      const guessedCat = detectCategoryFromFilenameOrUrl(null, newVal);
+      applyCategoryAndRememberedDir(guessedCat);
     }
 
     if (debounceTimerRef.current) {
@@ -505,6 +592,15 @@ export const AddDownloadModal: React.FC<Props> = ({
         }
       }
 
+      if (onRememberCategoryPath) {
+        const cleanDest = destDir.trim().replace(/[\\\/]+$/, '') || destDir.trim();
+        if (rememberPath && cleanDest) {
+          await onRememberCategoryPath(category, cleanDest);
+        } else if (!rememberPath && categoryPaths?.[category]) {
+          await onRememberCategoryPath(category, '');
+        }
+      }
+
       onClose(createdTask || undefined);
     } catch (err: any) {
       setError(err?.message || String(err) || 'İndirme işlemi başarısız oldu.');
@@ -595,7 +691,7 @@ export const AddDownloadModal: React.FC<Props> = ({
             <div className="flex-1 flex items-center gap-1.5 min-w-0">
               <select
                 value={category}
-                onChange={(e) => setCategory(e.target.value)}
+                onChange={(e) => handleCategoryChange(e.target.value)}
                 className="h-[23px] w-28 text-[11.5px] border border-[#7f9db9] dark:border-slate-600 bg-white dark:bg-[#181b20] rounded-[2px] px-1 text-slate-800 dark:text-slate-100 focus:outline-none shrink-0"
               >
                 <option value="Video">Video</option>
@@ -634,8 +730,8 @@ export const AddDownloadModal: React.FC<Props> = ({
                       (initialFileSize && initialFileSize > 0
                         ? formatBytes(initialFileSize)
                         : isProbingFile
-                        ? 'Sorgulanıyor...'
-                        : 'Bilinmiyor')}
+                          ? 'Sorgulanıyor...'
+                          : 'Bilinmiyor')}
                   </span>
                   <div className="flex items-center gap-1 shrink-0">
                     <span className="text-[10.5px] text-slate-500 dark:text-slate-400">Parça:</span>
@@ -670,6 +766,7 @@ export const AddDownloadModal: React.FC<Props> = ({
                   const val = e.target.value;
                   const lastSlash = Math.max(val.lastIndexOf('\\'), val.lastIndexOf('/'));
                   if (lastSlash !== -1) {
+                    userEditedDestRef.current = true;
                     setDestDir(val.substring(0, lastSlash));
                     setCustomFilename(val.substring(lastSlash + 1));
                   } else {
@@ -842,11 +939,10 @@ export const AddDownloadModal: React.FC<Props> = ({
                 setError(null);
                 if (url.trim()) triggerProbeFile(url);
               }}
-              className={`px-3.5 py-2 text-xs font-medium border-b-2 transition flex items-center gap-1.5 ${
-                mode === 'file'
+              className={`px-3.5 py-2 text-xs font-medium border-b-2 transition flex items-center gap-1.5 ${mode === 'file'
                   ? 'border-[#0078d7] text-[#0078d7] dark:text-[#4da3ff]'
                   : 'border-transparent text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
-              }`}
+                }`}
             >
               <Download className="w-3.5 h-3.5" />
               <span>Dosya İndir (HTTP)</span>
@@ -858,11 +954,10 @@ export const AddDownloadModal: React.FC<Props> = ({
                 setCategory('Video');
                 setError(null);
               }}
-              className={`px-3.5 py-2 text-xs font-medium border-b-2 transition flex items-center gap-1.5 ${
-                mode === 'video'
+              className={`px-3.5 py-2 text-xs font-medium border-b-2 transition flex items-center gap-1.5 ${mode === 'video'
                   ? 'border-[#0078d7] text-[#0078d7] dark:text-[#4da3ff]'
                   : 'border-transparent text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
-              }`}
+                }`}
             >
               <Video className="w-3.5 h-3.5" />
               <span>Video İndir (Akış / Medya)</span>
@@ -1040,11 +1135,10 @@ export const AddDownloadModal: React.FC<Props> = ({
                       key={num}
                       type="button"
                       onClick={() => setSegments(num)}
-                      className={`py-1 text-xs font-medium rounded border transition ${
-                        segments === num
+                      className={`py-1 text-xs font-medium rounded border transition ${segments === num
                           ? 'bg-[#0078d7] border-[#005a9e] text-white'
                           : 'border-slate-300 dark:border-slate-600 bg-white dark:bg-[#181b20] hover:bg-slate-100 dark:hover:bg-[#272d36] text-slate-700 dark:text-slate-200'
-                      }`}
+                        }`}
                     >
                       {num}
                     </button>
@@ -1126,11 +1220,10 @@ export const AddDownloadModal: React.FC<Props> = ({
                         key={q.id}
                         type="button"
                         onClick={() => handleSelectQuality(q)}
-                        className={`p-2 rounded text-left text-xs border flex items-center justify-between transition ${
-                          isSelected
+                        className={`p-2 rounded text-left text-xs border flex items-center justify-between transition ${isSelected
                             ? 'bg-blue-50 dark:bg-blue-950/40 border-[#0078d7] text-[#005a9e] dark:text-[#66b2ff]'
                             : 'border-slate-300 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-[#272d36] text-slate-700 dark:text-slate-300'
-                        }`}
+                          }`}
                       >
                         <div className="flex items-center gap-1.5 truncate">
                           {q.is_audio_only ? (
@@ -1170,11 +1263,10 @@ export const AddDownloadModal: React.FC<Props> = ({
                     key={qf.name}
                     type="button"
                     onClick={() => setDestDir(qf.path)}
-                    className={`text-[10.5px] px-2 py-0.5 rounded border transition ${
-                      destDir.toLowerCase() === qf.path.toLowerCase()
+                    className={`text-[10.5px] px-2 py-0.5 rounded border transition ${destDir.toLowerCase() === qf.path.toLowerCase()
                         ? 'bg-blue-50 dark:bg-blue-950/40 border-[#0078d7] text-[#0078d7] dark:text-[#66b2ff] font-medium'
                         : 'border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-[#272d36] text-slate-600 dark:text-slate-400'
-                    }`}
+                      }`}
                   >
                     {qf.name}
                   </button>

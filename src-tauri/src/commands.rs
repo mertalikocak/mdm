@@ -69,6 +69,7 @@ pub async fn add_download(
 ) -> Result<DownloadTask, String> {
     let settings = get_settings_internal(&state.db);
     let dest = destination_dir.unwrap_or(settings.default_download_dir);
+    let _ = std::fs::create_dir_all(&dest);
     let seg_count = segments.unwrap_or(settings.default_segments);
 
     state.engine.add_task(&url, &dest, seg_count).await
@@ -88,6 +89,7 @@ pub async fn add_download_with_options(
 ) -> Result<DownloadTask, String> {
     let settings = get_settings_internal(&state.db);
     let dest = destination_dir.unwrap_or(settings.default_download_dir);
+    let _ = std::fs::create_dir_all(&dest);
     let seg_count = segments.unwrap_or(settings.default_segments);
 
     state
@@ -216,6 +218,7 @@ pub async fn add_video_download(
 ) -> Result<DownloadTask, String> {
     let settings = get_settings_internal(&state.db);
     let dest = destination_dir.unwrap_or(settings.default_download_dir);
+    let _ = std::fs::create_dir_all(&dest);
 
     state
         .video_engine
@@ -454,6 +457,112 @@ pub async fn check_pending_confirm() -> Result<Option<serde_json::Value>, String
     Ok(None)
 }
 
+#[cfg(target_os = "windows")]
+pub fn force_hwnd_to_front(hwnd: isize, always_on_top: bool) {
+    if hwnd == 0 {
+        return;
+    }
+
+    #[link(name = "user32")]
+    extern "system" {
+        fn IsIconic(hWnd: isize) -> i32;
+        fn ShowWindow(hWnd: isize, nCmdShow: i32) -> i32;
+        fn SetWindowPos(
+            hWnd: isize,
+            hWndInsertAfter: isize,
+            X: i32,
+            Y: i32,
+            cx: i32,
+            cy: i32,
+            uFlags: u32,
+        ) -> i32;
+        fn BringWindowToTop(hWnd: isize) -> i32;
+        fn SetForegroundWindow(hWnd: isize) -> i32;
+        fn GetForegroundWindow() -> isize;
+        fn GetWindowThreadProcessId(hWnd: isize, lpdwProcessId: *mut u32) -> u32;
+        fn AttachThreadInput(idAttach: u32, idAttachTo: u32, fAttach: i32) -> i32;
+    }
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetCurrentThreadId() -> u32;
+    }
+
+    const SW_SHOW: i32 = 5;
+    const SW_RESTORE: i32 = 9;
+    const HWND_TOP: isize = 0;
+    const HWND_TOPMOST: isize = -1;
+    const SWP_NOSIZE: u32 = 0x0001;
+    const SWP_NOMOVE: u32 = 0x0002;
+    const SWP_SHOWWINDOW: u32 = 0x0040;
+
+    unsafe {
+        if IsIconic(hwnd) != 0 {
+            let _ = ShowWindow(hwnd, SW_RESTORE);
+        } else {
+            let _ = ShowWindow(hwnd, SW_SHOW);
+        }
+
+        let fg_hwnd = GetForegroundWindow();
+        let fg_thread = if fg_hwnd != 0 && fg_hwnd != hwnd {
+            GetWindowThreadProcessId(fg_hwnd, std::ptr::null_mut())
+        } else {
+            0
+        };
+        let cur_thread = GetCurrentThreadId();
+        let attached = fg_thread != 0
+            && fg_thread != cur_thread
+            && AttachThreadInput(cur_thread, fg_thread, 1) != 0;
+
+        let insert_after = if always_on_top { HWND_TOPMOST } else { HWND_TOP };
+        let _ = SetWindowPos(
+            hwnd,
+            insert_after,
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW,
+        );
+        let _ = BringWindowToTop(hwnd);
+        let _ = SetForegroundWindow(hwnd);
+
+        if attached {
+            let _ = AttachThreadInput(cur_thread, fg_thread, 0);
+        }
+    }
+}
+
+#[tauri::command]
+pub async fn bring_window_to_front(
+    window: tauri::Window,
+    title: Option<String>,
+    width: Option<f64>,
+    height: Option<f64>,
+    center: Option<bool>,
+    always_on_top: Option<bool>,
+) -> Result<(), String> {
+    let top = always_on_top.unwrap_or(true);
+    if let Some(t) = title {
+        let _ = window.set_title(&t);
+    }
+    if let (Some(w), Some(h)) = (width, height) {
+        let _ = window.set_size(tauri::LogicalSize::new(w, h));
+    }
+    if center.unwrap_or(false) {
+        let _ = window.center();
+    }
+    let _ = window.show();
+    let _ = window.unminimize();
+    let _ = window.set_always_on_top(top);
+    #[cfg(target_os = "windows")]
+    if let Ok(hwnd) = window.hwnd() {
+        force_hwnd_to_front(hwnd.0 as isize, top);
+    }
+    let _ = window.set_focus();
+    Ok(())
+}
+
 #[tauri::command]
 pub async fn close_compact_dialog(window: tauri::Window) -> Result<(), String> {
     let _ = window.set_always_on_top(false);
@@ -505,11 +614,11 @@ fn detect_file_category(filename: &str) -> String {
     let lower = filename.to_lowercase();
     let ext = lower.split('.').last().unwrap_or("");
     match ext {
-        "mp4" | "mkv" | "avi" | "webm" | "mov" | "wmv" | "flv" | "m4v" | "ts" => "video".to_string(),
+        "mp4" | "mkv" | "avi" | "webm" | "mov" | "wmv" | "flv" | "m4v" | "ts" | "3gp" => "video".to_string(),
         "mp3" | "flac" | "wav" | "aac" | "ogg" | "m4a" | "opus" | "wma" => "audio".to_string(),
-        "zip" | "rar" | "7z" | "tar" | "gz" | "bz2" | "xz" | "iso" | "dmg" => "compressed".to_string(),
-        "pdf" | "doc" | "docx" | "xls" | "xlsx" | "ppt" | "pptx" | "txt" | "epub" => "document".to_string(),
-        "exe" | "msi" | "apk" | "deb" | "rpm" | "bat" | "cmd" => "program".to_string(),
+        "zip" | "rar" | "7z" | "tar" | "gz" | "bz2" | "xz" | "tgz" | "iso" | "img" | "dmg" => "compressed".to_string(),
+        "pdf" | "doc" | "docx" | "xls" | "xlsx" | "ppt" | "pptx" | "txt" | "csv" | "rtf" | "epub" => "document".to_string(),
+        "exe" | "msi" | "msix" | "appx" | "appinstaller" | "apk" | "deb" | "rpm" | "bat" | "cmd" => "program".to_string(),
         _ => "general".to_string(),
     }
 }
